@@ -1,0 +1,138 @@
+<div align="center">
+
+# ⚡ `rustspeed`
+
+**Speedhack & Bullet-Time any game on Linux** — Steam Proton, Wine, and Linux Native.  
+*Made with ❤️ in Rust.*
+
+[![Language: Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
+[![Platform: Linux](https://img.shields.io/badge/Linux-Wayland%20%26%20X11-blue?logo=linux)](https://www.kernel.org/)
+[![Proton & Wine](https://img.shields.io/badge/Steam%20Proton%20%7C%20Wine%20%7C%20Native-64--bit%20%26%2032--bit-brightgreen)](https://store.steampowered.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](Cargo.toml)
+
+</div>
+
+---
+
+Whether you want **cinematic bullet-time (`0.25x`)** to dodge a boss attack, **instant turbo (`3x`–`10x`)** to breeze through grinding and long walk-backs, or **hold-to-slow-mo on a mouse side button**, `rustspeed` gives you Cheat-Engine-style time control built natively for modern Linux gaming — including **Wayland**, **Gamescope**, **Steam Pressure Vessel**, **Flatpak**, **Proton `NTSYNC` & `fsync`**, and both **64-bit & 32-bit** games.
+
+## ✨ Features
+
+- **⚡ Speedhack & Bullet-Time (`0.05x` – `50.0x`)** — Instant toggle, quick presets, fine stepping, and **momentary Hold-to-Turbo / Hold-to-Slow-Mo** (defaults to `Mouse5` / `Mouse4`, rebindable to any keyboard key, mouse button, or gamepad button).
+- **🌊 Butter-Smooth 120 ms Exponential Ramping** — Analytically integrated, sampling-rate-invariant speed transitions prevent physics explosions, ragdoll glitches, and animation snaps when switching speeds mid-frame.
+- **🎧 Smart Audio, Media & GPU Thread Bypass** — Automatically detects both named (`prctl`) and unnamed (`pthread_create` + `dladdr`) PipeWire, PulseAudio, ALSA, Wine audio, FMOD/FAudio/OpenAL, GStreamer cutscene, DXVK/Vulkan, and Unreal `RTHeartBeat` threads so audio stays crisp and cutscenes don't desync.
+- **🍷 Deep Steam Proton & Wine Compatibility (64-bit & 32-bit)**
+  - **Wait-Free SeqLock Shared Memory** in `/dev/shm` with container/Flatpak PID-namespace + heartbeat liveness tracking.
+  - **In-Process `KUSER_SHARED_DATA` (`0x7ffe0000`) Virtualization** — Keeps `GetTickCount`, `GetTickCount64`, and `timeGetTime` locked in sync with `QueryPerformanceCounter` without modifying game binaries.
+  - **Proton `NTSYNC` (`ioctl`) & `fsync` (`SYS_futex_waitv` / `SYS_futex`)** — Translates virtual-clock deadlines so timed waits never stall when virtual time drifts ahead of real time.
+  - **Full 32-bit `_TIME_BITS=64` Support** (`__clock_gettime64`, `__ioctl_time64`, `__nanosleep64`, `__timerfd_settime64`, etc.) for classic 32-bit Proton and native Linux titles.
+  - **Opt-In Hardware `RDTSC` / `RDTSCP` Trapping** — Seamless hardware-anchored `SIGSEGV` (`SA_ONSTACK`) emulation for rare raw-TSC engines.
+  - **Optional Windows PE Hook DLLs (`rustspeed_wine.dll` / `rustspeed_wine32.dll`)** — Cross-compiled MinGW PE64/PE32 DLLs with wait-free SeqLock IAT hooks and dynamic `LoadLibrary` patching.
+- **🖥️ Sleek `egui` Control Panel + Headless `evdev` Daemon**
+  - Live ramped vs. target speed **sparkline graph**, calls/sec rate, virtual clock drift, per-process `Unhook`/`Rehook`, and automatic **per-game saved profiles**.
+  - Event-driven `poll()` + `inotify` **hotplug global hotkeys** that work natively on **Wayland**, fullscreen **Gamescope**, and **X11**.
+  - Automatic **dual-controller guard** so `rustspeed-cli daemon` yields hotkeys while `rustspeed-gui` is open and resumes when you close it.
+  - Machine-readable `rustspeed-cli status --json` for **Waybar / Polybar / EWW / MangoHud** status bars.
+
+---
+
+## 🚀 Quick Start
+
+### 1. Build
+```bash
+git clone <your-repo-url> rustspeed
+cd rustspeed
+./scripts/build-all.sh
+```
+
+> **32-bit Games & Optional Windows PE DLLs**:
+> - For 32-bit (`i686`) games: `rustup target add i686-unknown-linux-gnu` (plus 32-bit glibc multilib on host, or a Fedora `distrobox` container — `build-all.sh` automatically delegates linking to `distrobox` on immutable Fedora/Bazzite/Silverblue hosts!).
+> - For optional Windows PE DLLs (`rustspeed_wine.dll` / `rustspeed_wine32.dll`): `rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu` with `mingw-w64` installed (also auto-delegated to `distrobox` if available).
+
+### 2. Enable Global Hotkeys (One-Time Setup)
+Allow your user to read `/dev/input/event*` so global hotkeys work across Wayland, Gamescope, and X11:
+```bash
+sudo usermod -aG input $USER
+# Log out and back in once for group membership to take effect
+```
+*(No `input` group? On Wayland compositors like Hyprland, Sway, or KDE, you can also bind compositor shortcuts directly to `rustspeed-cli toggle` and `rustspeed-cli step 0.25`!)*
+
+### 3. Launch Your Game
+1. Start the control panel:
+   ```bash
+   ./target/release/rustspeed-gui
+   ```
+2. In **Steam** (for both **Proton** and **Linux Native** games), right-click your game → **Properties** → **Launch Options**, and paste (or click **Copy** inside the GUI):
+   ```text
+   /path/to/rustspeed/target/release/rustspeed-launch %command%
+   ```
+   Or launch any standalone native Linux game from a terminal:
+   ```bash
+   ./target/release/rustspeed-launch ./path/to/game_binary
+   ```
+3. Launch the game — the GUI banner turns green and automatically loads/saves a profile for that game!
+
+---
+
+## ⌨️ Default Hotkeys
+
+All bindings are customizable in the GUI (keyboard keys, mouse side buttons, and gamepad buttons supported; Numpad shortcuts can be toggled off for Numpad-heavy games):
+
+| Default Hotkey | Action |
+| :--- | :--- |
+| `F5` or `Numpad *` | Toggle Speedhack ON / OFF |
+| `F7` or `Numpad +` | Increase Speed |
+| `F6` or `Numpad -` | Decrease Speed |
+| `Mouse5` *(hold)* | **Hold for Turbo** (`3.0x` by default) |
+| `Mouse4` *(hold)* | **Hold for Bullet-Time / Slow-Mo** (`0.35x` by default) |
+| `Numpad 1` – `5` | Quick Presets (`0.5x`, `1.0x`, `2.0x`, `3.0x`, `5.0x`) |
+
+---
+
+## 🛠️ CLI, Headless Daemon & Waybar Integration
+
+```bash
+# Status & live terminal dashboard
+./target/release/rustspeed-cli status
+./target/release/rustspeed-cli status --json   # JSON telemetry for Waybar / Polybar / scripts
+./target/release/rustspeed-cli watch           # Live calls/sec, ramped speed, drift & bypassed threads
+
+# Headless background daemon (global hotkeys + per-game auto-profiles, no GUI needed)
+./target/release/rustspeed-cli daemon
+
+# Instant control (great for Hyprland / Sway / KDE / Steam Deck scripts)
+./target/release/rustspeed-cli toggle
+./target/release/rustspeed-cli set 2.5 --enable
+./target/release/rustspeed-cli step 0.25
+./target/release/rustspeed-cli step -0.25
+./target/release/rustspeed-cli off
+
+# Manage saved per-game profiles
+./target/release/rustspeed-cli profile list
+./target/release/rustspeed-cli profile show eldenring.exe
+./target/release/rustspeed-cli profile delete eldenring.exe
+```
+
+---
+
+## 🏗️ Architecture
+
+| Crate | Purpose |
+| :--- | :--- |
+| `rustspeed-core` | Wait-free SeqLock `SharedSpeedState`, analytical exponential ramp math, container-safe SHM slot liveness, `evdev` hotplug hotkey listener, atomic JSON config, and shared `ControllerEngine`. |
+| `rustspeed-preload` | 64-bit & 32-bit Linux `LD_PRELOAD` shared libraries hooking clocks, sleeps, `timerfd`, `poll`/`epoll`/`select`, Proton `NTSYNC` & `fsync` (`futex_waitv`), `dlvsym`, `syscall()`, `KUSER_SHARED_DATA`, `dladdr` audio bypass, and opt-in `RDTSC` trapping. |
+| `rustspeed-wine-dll` | Optional cross-compiled 64-bit & 32-bit Windows PE IAT hook DLLs (`QueryPerformanceCounter`, `GetTickCount*`, `timeGetTime`, `Sleep`, `LoadLibrary*`). |
+| `rustspeed-cli` | `rustspeed-launch` Steam/native wrapper and `rustspeed-cli` terminal controller, JSON status reporter, profile manager, and headless daemon. |
+| `rustspeed-gui` | Lightweight `egui` dark-slate control panel with live speed sparkline, multi-process telemetry, Steam launch-options builder (Gamescope + MangoHud), and hotkey rebinder. |
+
+---
+
+## ⚠️ Disclaimer
+
+`rustspeed` is intended strictly for **single-player and offline games**. **Do not** use it with multiplayer games, online leaderboards, or anti-cheat protected titles.
+
+---
+
+<div align="center">
+Made with ❤️ in Rust for the Linux gaming community.
+</div>

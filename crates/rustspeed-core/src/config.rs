@@ -1,0 +1,177 @@
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use evdev::Key;
+use serde::{Deserialize, Serialize};
+
+fn default_hold_turbo_code() -> u16 {
+    Key::BTN_EXTRA.code()
+}
+fn default_hold_turbo_speed() -> f64 {
+    3.0
+}
+fn default_hold_slowmo_code() -> u16 {
+    Key::BTN_SIDE.code()
+}
+fn default_hold_slowmo_speed() -> f64 {
+    0.35
+}
+fn default_enable_numpad() -> bool {
+    true
+}
+fn default_speed_step() -> f64 {
+    0.25
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HotkeyBindings {
+    pub toggle_code: u16,
+    pub speed_down_code: u16,
+    pub speed_up_code: u16,
+    #[serde(default = "default_hold_turbo_code")]
+    pub hold_turbo_code: u16,
+    #[serde(default = "default_hold_turbo_speed")]
+    pub hold_turbo_speed: f64,
+    #[serde(default = "default_hold_slowmo_code")]
+    pub hold_slowmo_code: u16,
+    #[serde(default = "default_hold_slowmo_speed")]
+    pub hold_slowmo_speed: f64,
+    #[serde(default = "default_enable_numpad")]
+    pub enable_numpad: bool,
+    #[serde(default = "default_speed_step")]
+    pub speed_step: f64,
+}
+
+impl Default for HotkeyBindings {
+    fn default() -> Self {
+        Self {
+            toggle_code: Key::KEY_F5.code(),
+            speed_down_code: Key::KEY_F6.code(),
+            speed_up_code: Key::KEY_F7.code(),
+            hold_turbo_code: default_hold_turbo_code(),
+            hold_turbo_speed: default_hold_turbo_speed(),
+            hold_slowmo_code: default_hold_slowmo_code(),
+            hold_slowmo_speed: default_hold_slowmo_speed(),
+            enable_numpad: default_enable_numpad(),
+            speed_step: default_speed_step(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GameProfile {
+    pub default_speed: f64,
+    pub scale_sleep: bool,
+    pub hook_realtime: bool,
+    pub smooth_ramp: bool,
+    pub smart_audio_bypass: bool,
+    #[serde(default)]
+    pub trap_rdtsc: bool,
+}
+
+impl Default for GameProfile {
+    fn default() -> Self {
+        Self {
+            default_speed: 2.0,
+            scale_sleep: false,
+            hook_realtime: false,
+            smooth_ramp: true,
+            smart_audio_bypass: true,
+            trap_rdtsc: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub always_on_top: bool,
+    #[serde(default)]
+    pub hotkeys: HotkeyBindings,
+    #[serde(default)]
+    pub defaults: GameProfile,
+    #[serde(default)]
+    pub profiles: HashMap<String, GameProfile>,
+}
+
+impl AppConfig {
+    pub fn config_path() -> PathBuf {
+        if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("rustspeed/config.json");
+            }
+        }
+        let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        PathBuf::from(home).join(".config/rustspeed/config.json")
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        if let Ok(text) = fs::read_to_string(path) {
+            if let Ok(cfg) = serde_json::from_str::<Self>(&text) {
+                return cfg;
+            }
+        }
+        Self::default()
+    }
+
+    pub fn load() -> Self {
+        Self::load_from(&Self::config_path())
+    }
+
+    /// Crash-atomic save via write-to-temp + `rename`.
+    pub fn save_to(&self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let tmp_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
+            if fs::write(&tmp_path, &json).is_ok() {
+                if fs::rename(&tmp_path, path).is_err() {
+                    let _ = fs::write(path, &json);
+                    let _ = fs::remove_file(&tmp_path);
+                }
+            } else {
+                let _ = fs::write(path, &json);
+            }
+        }
+    }
+
+    pub fn save(&self) {
+        self.save_to(&Self::config_path());
+    }
+}
+
+/// Human-readable label for a Linux `evdev` key, mouse side button, or gamepad button (`0` = unbound).
+pub fn key_name(code: u16) -> String {
+    if code == 0 {
+        return "None".to_string();
+    }
+    let k = Key::new(code);
+    match k {
+        Key::BTN_SIDE => "Mouse4".to_string(),
+        Key::BTN_EXTRA => "Mouse5".to_string(),
+        Key::BTN_MIDDLE => "MouseMid".to_string(),
+        Key::BTN_SOUTH => "PadA".to_string(),
+        Key::BTN_EAST => "PadB".to_string(),
+        Key::BTN_NORTH => "PadY".to_string(),
+        Key::BTN_WEST => "PadX".to_string(),
+        Key::BTN_TL => "PadL1".to_string(),
+        Key::BTN_TR => "PadR1".to_string(),
+        Key::BTN_TL2 => "PadL2".to_string(),
+        Key::BTN_TR2 => "PadR2".to_string(),
+        Key::BTN_SELECT => "PadSelect".to_string(),
+        Key::BTN_START => "PadStart".to_string(),
+        Key::BTN_MODE => "PadGuide".to_string(),
+        Key::BTN_THUMBL => "PadL3".to_string(),
+        Key::BTN_THUMBR => "PadR3".to_string(),
+        _ => {
+            let raw = format!("{k:?}");
+            raw.strip_prefix("KEY_")
+                .or_else(|| raw.strip_prefix("BTN_"))
+                .unwrap_or(&raw)
+                .to_string()
+        }
+    }
+}

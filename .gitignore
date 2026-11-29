@@ -1,0 +1,5 @@
+/target/
+/crates/*/target/
+/crates/rustspeed-wine-dll/Cargo.lock
+*.shm
+*.pdb

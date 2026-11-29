@@ -1,0 +1,20 @@
+[package]
+name = "rustspeed-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rustspeed-cli"
+path = "src/main.rs"
+
+[[bin]]
+name = "rustspeed-launch"
+path = "src/bin/rustspeed-launch.rs"
+
+[dependencies]
+clap.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustspeed-core = { workspace = true, features = ["controller"] }

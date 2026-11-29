@@ -1,0 +1,13 @@
+[package]
+name = "rustspeed-preload"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rustspeed_preload"
+crate-type = ["cdylib"]
+
+[dependencies]
+libc.workspace = true
+rustspeed-core.workspace = true
