@@ -10,6 +10,11 @@
 [![Proton & Wine](https://img.shields.io/badge/Steam%20Proton%20%7C%20Wine%20%7C%20Native-64--bit%20%26%2032--bit-brightgreen)](https://store.steampowered.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](Cargo.toml)
 
+<br />
+<br />
+
+<img src="docs/screenshot.png" alt="rustspeed GUI control panel hooked into Warhammer 40,000: Boltgun" width="380" />
+
 </div>
 
 ---
