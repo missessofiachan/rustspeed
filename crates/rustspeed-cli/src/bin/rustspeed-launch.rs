@@ -18,7 +18,6 @@ fn print_help() {
     println!("  --target <substring>   Only hook processes matching <substring> (e.g. dow2.exe)");
     println!("  --force                Force hooking non-blacklisted native binaries");
     println!("  --wine-dll             Export optional PE hook DLL paths (RUSTSPEED_WINE_DLL)");
-    println!("  --no-audio-latency     Do not set default PipeWire/PulseAudio xrun buffer env vars");
     println!("  -h, --help             Print this help message");
     println!("  -V, --version          Print version");
     println!();
@@ -109,7 +108,6 @@ fn main() -> ExitCode {
     let mut target_override: Option<String> = None;
     let mut force_hook = false;
     let mut enable_wine_dll = false;
-    let mut no_audio_latency = false;
 
     while let Some(arg) = args.peek() {
         if arg == "-h" || arg == "--help" {
@@ -128,8 +126,8 @@ fn main() -> ExitCode {
             args.next();
             enable_wine_dll = true;
         } else if arg == "--no-audio-latency" {
+            // Kept for backwards compatibility (audio latency env vars are no longer forced)
             args.next();
-            no_audio_latency = true;
         } else if arg == "--" {
             args.next();
             break;
@@ -184,15 +182,9 @@ fn main() -> ExitCode {
         .env("RUSTSPEED_SHM_PATH", &shm_path)
         .env("RUSTSPEED_WIN_SHM_PATH", &win_shm_path);
 
-    // Give PipeWire/PulseAudio a larger default buffer so speedhack CPU spikes don't cause xruns/popping
-    if !no_audio_latency {
-        if env::var_os("PULSE_LATENCY_MSEC").is_none() {
-            cmd.env("PULSE_LATENCY_MSEC", "60");
-        }
-        if env::var_os("PIPEWIRE_LATENCY").is_none() {
-            cmd.env("PIPEWIRE_LATENCY", "1024/48000");
-        }
-    }
+    // Do NOT force `PIPEWIRE_LATENCY` or `PULSE_LATENCY_MSEC`: modern Proton (`winepipewire`)
+    // negotiates its exact WASAPI period (e.g. 512/48000 for XAudio2 2.7), and forcing a larger
+    // quantum (1024/2048) exceeds the WASAPI ring buffer and causes rhythmic audio popping!
 
     if let Some(target) = target_override {
         cmd.env("RUSTSPEED_TARGET", target);

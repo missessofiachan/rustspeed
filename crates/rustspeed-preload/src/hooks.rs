@@ -123,6 +123,23 @@ struct NtsyncWaitArgs {
     pad: u32,
 }
 
+/// Substrings (lowercase) that unambiguously identify audio/driver threads regardless of
+/// Wine (`wine_`) or engine (`F`, `HR_`, `Async`) prefixes (e.g. UE4 `FAudioDevice`,
+/// `wine_pulse_main`, `wine_xaudio2`, `mmdevapi`).
+const EXCLUDED_THREAD_SUBSTRINGS: &[&str] = &[
+    "audio",
+    "soundthread",
+    "soundmixer",
+    "mmdevapi",
+    "dsound",
+    "wasapi",
+    "fmod",
+    "wwise",
+    "openal",
+    "pulse",
+    "pipewire",
+];
+
 fn check_current_thread_name_excluded() -> bool {
     let mut buf = [0u8; 16];
     let ret = unsafe { libc::prctl(libc::PR_GET_NAME, buf.as_mut_ptr(), 0, 0, 0) };
@@ -137,6 +154,9 @@ fn check_current_thread_name_excluded() -> bool {
     EXCLUDED_THREAD_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
+        || EXCLUDED_THREAD_SUBSTRINGS
+            .iter()
+            .any(|sub| name.contains(sub))
 }
 
 /// Check whether `addr` resides inside a known audio, media-decoder, or GPU driver shared object.
@@ -181,6 +201,8 @@ unsafe fn is_address_in_excluded_dso(addr: *const c_void) -> bool {
 /// when a temporary audio/shader/driver thread exits, keeping telemetry accurate.
 struct ExcludedThreadState {
     calls: u16,
+    /// Local batch counter flushed to SHM `hook_calls` every 64 calls to avoid cache-line contention.
+    pending_hook_calls: u8,
     excluded: bool,
     dso_excluded: bool,
     counted_in_shm: bool,
@@ -192,6 +214,7 @@ impl ExcludedThreadState {
     const fn new() -> Self {
         Self {
             calls: 0,
+            pending_hook_calls: 0,
             excluded: false,
             dso_excluded: false,
             counted_in_shm: false,
@@ -275,12 +298,40 @@ fn is_excluded_thread(
     res
 }
 
+/// Record one hook call in TLS and flush to shared memory every 64 calls to avoid
+/// cross-thread atomic cache-line contention on the `clock_gettime` hot path.
+/// Returns `true` on flush ticks (every 64 calls) so telemetry/heartbeat updates stay throttled.
+#[inline]
+fn record_batched_hook_call(state: &'static SharedSpeedState, slot_idx: usize) -> bool {
+    if slot_idx >= MAX_PROCESS_SLOTS {
+        return false;
+    }
+    TLS_EX
+        .try_with(|cell| {
+            let Ok(mut st) = cell.try_borrow_mut() else {
+                return false;
+            };
+            st.pending_hook_calls = st.pending_hook_calls.wrapping_add(1);
+            if st.pending_hook_calls >= 64 {
+                let batch = st.pending_hook_calls as u64;
+                st.pending_hook_calls = 0;
+                state.slots[slot_idx]
+                    .hook_calls
+                    .fetch_add(batch, Ordering::Relaxed);
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false)
+}
+
 struct ActiveParams {
     speed: f64,
     scale_sleep: bool,
     hook_realtime: bool,
     smooth_ramp: bool,
-    state_slot: Option<(&'static SharedSpeedState, usize, u64)>,
+    state_slot: Option<(&'static SharedSpeedState, usize, bool)>,
 }
 
 #[inline]
@@ -308,13 +359,10 @@ fn current_params(count_call: bool) -> Option<ActiveParams> {
             #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
             crate::rdtsc::sync_thread_tsc_trap(snap.trap_rdtsc);
 
-            let calls = if count_call && slot_idx < MAX_PROCESS_SLOTS {
-                state.slots[slot_idx]
-                    .hook_calls
-                    .fetch_add(1, Ordering::Relaxed)
-                    + 1
+            let flushed = if count_call {
+                record_batched_hook_call(state, slot_idx)
             } else {
-                0
+                false
             };
 
             Some(ActiveParams {
@@ -323,7 +371,7 @@ fn current_params(count_call: bool) -> Option<ActiveParams> {
                 hook_realtime: snap.hook_realtime,
                 smooth_ramp: snap.smooth_ramp,
                 state_slot: if slot_idx < MAX_PROCESS_SLOTS {
-                    Some((state, slot_idx, calls))
+                    Some((state, slot_idx, flushed))
                 } else {
                     None
                 },
@@ -527,7 +575,7 @@ static TRACK_REALTIME: ClockTracker = ClockTracker::new();
 #[inline]
 fn publish_mono_telemetry(p: &ActiveParams, real_ns: u64, virt_ns: u64, cur_speed: f64) {
     LAST_VIRT_MONO_NS.store(virt_ns, Ordering::Relaxed);
-    if let Some((state, slot_idx, calls)) = p.state_slot {
+    if let Some((state, slot_idx, flushed)) = p.state_slot {
         crate::kuser::maybe_sync_kuser(real_ns, virt_ns, || {
             if p.hook_realtime {
                 if let Some(real_wall) = raw_clock_ns_any(libc::CLOCK_REALTIME) {
@@ -540,7 +588,7 @@ fn publish_mono_telemetry(p: &ActiveParams, real_ns: u64, virt_ns: u64, cur_spee
             }
         });
 
-        if (calls & 0x3f) == 0 {
+        if flushed {
             let drift_ms = ((virt_ns as i128) - (real_ns as i128)) / 1_000_000;
             state.slots[slot_idx]
                 .effective_speed_bits

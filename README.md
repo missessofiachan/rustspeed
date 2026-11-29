@@ -8,7 +8,7 @@
 [![Language: Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Platform: Linux](https://img.shields.io/badge/Linux-Wayland%20%26%20X11-blue?logo=linux)](https://www.kernel.org/)
 [![Proton & Wine](https://img.shields.io/badge/Steam%20Proton%20%7C%20Wine%20%7C%20Native-64--bit%20%26%2032--bit-brightgreen)](https://store.steampowered.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](Cargo.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
 
 <br />
 <br />

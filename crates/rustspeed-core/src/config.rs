@@ -60,6 +60,33 @@ impl Default for HotkeyBindings {
     }
 }
 
+impl HotkeyBindings {
+    /// Clear duplicate non-zero keycodes so higher-priority hold bindings never silently
+    /// shadow toggle / speed-step bindings when loading an older or hand-edited config.
+    pub fn deduplicate(&mut self) {
+        let mut seen = [0u16; 5];
+        let mut count = 0usize;
+        let fields = [
+            &mut self.hold_turbo_code,
+            &mut self.hold_slowmo_code,
+            &mut self.toggle_code,
+            &mut self.speed_up_code,
+            &mut self.speed_down_code,
+        ];
+        for code in fields {
+            if *code == 0 {
+                continue;
+            }
+            if seen[..count].contains(code) {
+                *code = 0;
+            } else {
+                seen[count] = *code;
+                count += 1;
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameProfile {
     pub default_speed: f64,
@@ -109,7 +136,8 @@ impl AppConfig {
 
     pub fn load_from(path: &Path) -> Self {
         if let Ok(text) = fs::read_to_string(path) {
-            if let Ok(cfg) = serde_json::from_str::<Self>(&text) {
+            if let Ok(mut cfg) = serde_json::from_str::<Self>(&text) {
+                cfg.hotkeys.deduplicate();
                 return cfg;
             }
         }

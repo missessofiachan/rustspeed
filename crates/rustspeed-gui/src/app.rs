@@ -195,6 +195,17 @@ impl RustSpeedApp {
         parts.join(" ")
     }
 
+    fn draw_status_dot(ui: &mut egui::Ui, color: Color32, filled: bool) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+        let center = rect.center();
+        if filled {
+            ui.painter().circle_filled(center, 4.0, color);
+        } else {
+            ui.painter()
+                .circle_stroke(center, 3.5, Stroke::new(1.5, color));
+        }
+    }
+
     fn draw_speed_sparkline(&self, ui: &mut egui::Ui, active: bool) {
         if self.speed_history.len() < 2 {
             return;
@@ -395,21 +406,29 @@ impl eframe::App for RustSpeedApp {
                 ui.horizontal(|ui| {
                     ui.heading(RichText::new("rustspeed").strong());
                     ui.add_space(6.0);
-                    let (badge_text, badge_color) = match st.hold_state {
+                    let (badge_filled, badge_text, badge_color) = match st.hold_state {
                         Some((HoldMode::Turbo, _, _)) => (
-                            format!("● TURBO HOLD  {:.2}x", st.speed),
+                            true,
+                            format!("TURBO HOLD  {:.2}x", st.speed),
                             Color32::from_rgb(192, 132, 252),
                         ),
                         Some((HoldMode::SlowMo, _, _)) => (
-                            format!("● SLOW-MO HOLD  {:.2}x", st.speed),
+                            true,
+                            format!("SLOW-MO HOLD  {:.2}x", st.speed),
                             Color32::from_rgb(56, 189, 248),
                         ),
                         None if st.active => (
-                            format!("● ACTIVE  {:.2}x", st.speed),
+                            true,
+                            format!("ACTIVE  {:.2}x", st.speed),
                             Color32::from_rgb(34, 197, 94),
                         ),
-                        None => ("○ PAUSED  1.00x".to_string(), Color32::from_rgb(148, 163, 184)),
+                        None => (
+                            false,
+                            "PAUSED  1.00x".to_string(),
+                            Color32::from_rgb(148, 163, 184),
+                        ),
                     };
+                    Self::draw_status_dot(ui, badge_color, badge_filled);
                     ui.label(RichText::new(badge_text).strong().color(badge_color));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -466,7 +485,7 @@ impl eframe::App for RustSpeedApp {
                     ui.set_width(ui.available_width());
                     if tel.processes.is_empty() {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("○").color(Color32::from_rgb(148, 163, 184)));
+                            Self::draw_status_dot(ui, Color32::from_rgb(148, 163, 184), false);
                             ui.label("Waiting for game to launch (Proton or Linux native)...");
                         });
                     } else {
@@ -499,8 +518,10 @@ impl eframe::App for RustSpeedApp {
                         for proc in &tel.processes {
                             ui.horizontal(|ui| {
                                 if proc.unhooked {
-                                    ui.label(
-                                        RichText::new("●").color(Color32::from_rgb(251, 191, 36)),
+                                    Self::draw_status_dot(
+                                        ui,
+                                        Color32::from_rgb(251, 191, 36),
+                                        true,
                                     );
                                     ui.label(
                                         RichText::new(format!(
@@ -510,8 +531,10 @@ impl eframe::App for RustSpeedApp {
                                         .strong(),
                                     );
                                 } else {
-                                    ui.label(
-                                        RichText::new("●").color(Color32::from_rgb(34, 197, 94)),
+                                    Self::draw_status_dot(
+                                        ui,
+                                        Color32::from_rgb(34, 197, 94),
+                                        true,
                                     );
                                     ui.label(
                                         RichText::new(format!(
@@ -831,11 +854,26 @@ impl eframe::App for RustSpeedApp {
                             "Hook wall clock (CLOCK_REALTIME / gettimeofday / timespec_get)",
                         )
                         .on_hover_text(
-                            "Enable for older engines that time frames with gettimeofday() or NtQuerySystemTime(). Leave off if online auth/TLS complains.",
+                            "Enable for older engines that time frames with gettimeofday() or NtQuerySystemTime(). Leave off for modern Proton/UE4 games (can interfere with Steam/TLS or audio clocks).",
                         )
                         .changed()
                     {
                         opt_changed = true;
+                    }
+                    if st.hook_realtime
+                        && st
+                            .active_profile_exe
+                            .as_deref()
+                            .map(|e| e.ends_with(".exe"))
+                            .unwrap_or(false)
+                    {
+                        ui.label(
+                            RichText::new(
+                                "  Note: Most Proton/UE4 games don't need wall-clock hooking; turn off if audio or online auth acts up.",
+                            )
+                            .small()
+                            .color(Color32::from_rgb(251, 191, 36)),
+                        );
                     }
                     if ui
                         .checkbox(
@@ -871,7 +909,7 @@ impl eframe::App for RustSpeedApp {
                         if resp.changed() {
                             st.shm.set_target_filter(&st.target_filter);
                         }
-                        if !st.target_filter.is_empty() && ui.small_button("✕").clicked() {
+                        if !st.target_filter.is_empty() && ui.small_button("x").clicked() {
                             st.target_filter.clear();
                             st.shm.set_target_filter("");
                         }
@@ -928,7 +966,7 @@ impl eframe::App for RustSpeedApp {
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             if ui
-                                                .small_button("✕")
+                                                .small_button("x")
                                                 .on_hover_text("Delete saved profile")
                                                 .clicked()
                                             {
@@ -1066,7 +1104,7 @@ impl eframe::App for RustSpeedApp {
                                         |ui| {
                                             if code != 0
                                                 && ui
-                                                    .small_button("✕")
+                                                    .small_button("x")
                                                     .on_hover_text("Unbind hotkey")
                                                     .clicked()
                                             {
@@ -1126,7 +1164,7 @@ impl eframe::App for RustSpeedApp {
                                     |ui| {
                                         if turbo_code != 0
                                             && ui
-                                                .small_button("✕")
+                                                .small_button("x")
                                                 .on_hover_text("Unbind Hold-for-Turbo")
                                                 .clicked()
                                         {
@@ -1184,7 +1222,7 @@ impl eframe::App for RustSpeedApp {
                                     |ui| {
                                         if slowmo_code != 0
                                             && ui
-                                                .small_button("✕")
+                                                .small_button("x")
                                                 .on_hover_text("Unbind Hold-for-Slow-Mo")
                                                 .clicked()
                                         {
