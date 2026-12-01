@@ -32,12 +32,10 @@ const ANTICHEAT_MARKERS: &[&str] = &[
 
 fn match_anticheat_str(s: &str) -> Option<&'static str> {
     let lower = s.to_ascii_lowercase();
-    for &marker in ANTICHEAT_MARKERS {
-        if lower.contains(&marker.to_ascii_lowercase()) {
-            return Some(marker);
-        }
-    }
-    None
+    ANTICHEAT_MARKERS
+        .iter()
+        .copied()
+        .find(|marker| lower.contains(&marker.to_ascii_lowercase()))
 }
 
 /// Inspect command args and directories (each paired with its maximum recursion depth;

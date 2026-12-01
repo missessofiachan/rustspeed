@@ -1048,6 +1048,21 @@ impl eframe::App for RustSpeedApp {
                                             self.hotkeys.update_bindings(st.config.hotkeys.clone());
                                             st.save_config();
                                         }
+                                        if ui
+                                            .small_button("Steam Paddles")
+                                            .on_hover_text(
+                                                "Steam Controller / Deck Paddles (Steam Input): bind Hold-to-Slow-Mo = F13 and Hold-to-Turbo = F14",
+                                            )
+                                            .clicked()
+                                        {
+                                            st.rebinding = None;
+                                            self.hotkeys
+                                                .capture_mode
+                                                .store(false, Ordering::Release);
+                                            st.config.hotkeys.apply_steam_paddle_preset();
+                                            self.hotkeys.update_bindings(st.config.hotkeys.clone());
+                                            st.save_config();
+                                        }
                                     },
                                 );
                             });
@@ -1266,6 +1281,15 @@ impl eframe::App for RustSpeedApp {
                                     },
                                 );
                             });
+
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(
+                                    "Steam Controller / Deck: bind native paddles directly, or map L4/R4 (Left/Right Grip) to F13/F14 in Steam Input.",
+                                )
+                                .small()
+                                .weak(),
+                            );
                         }
                     });
 

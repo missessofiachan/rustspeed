@@ -76,10 +76,28 @@ fn is_supported_input_device(dev: &Device) -> bool {
     keys.contains(Key::KEY_F5)
         || keys.contains(Key::KEY_KPPLUS)
         || keys.contains(Key::KEY_A)
+        || keys.contains(Key::KEY_F13)
+        || keys.contains(Key::KEY_F14)
+        || keys.contains(Key::KEY_F15)
+        || keys.contains(Key::KEY_F16)
+        || keys.contains(Key::KEY_F17)
+        || keys.contains(Key::KEY_F18)
+        || keys.contains(Key::KEY_F19)
+        || keys.contains(Key::KEY_F20)
+        || keys.contains(Key::KEY_F21)
+        || keys.contains(Key::KEY_F22)
+        || keys.contains(Key::KEY_F23)
+        || keys.contains(Key::KEY_F24)
         || keys.contains(Key::BTN_SIDE)
         || keys.contains(Key::BTN_EXTRA)
         || keys.contains(Key::BTN_SOUTH)
         || keys.contains(Key::BTN_MODE)
+        || keys.contains(Key::BTN_GEAR_DOWN)
+        || keys.contains(Key::BTN_GEAR_UP)
+        || keys.contains(Key::BTN_TRIGGER_HAPPY1)
+        || keys.contains(Key::BTN_TRIGGER_HAPPY2)
+        || keys.contains(Key::BTN_TRIGGER_HAPPY3)
+        || keys.contains(Key::BTN_TRIGGER_HAPPY4)
 }
 
 pub fn map_key_down(key: Key, bindings: &HotkeyBindings) -> Option<HotkeyEvent> {
@@ -436,5 +454,51 @@ mod tests {
             map_key_down(Key::KEY_KPASTERISK, &b),
             Some(HotkeyEvent::Toggle)
         );
+    }
+
+    #[test]
+    fn maps_steam_paddles_and_f13_f14_bindings() {
+        let mut b = HotkeyBindings {
+            hold_slowmo_code: Key::BTN_GEAR_DOWN.code(),
+            hold_turbo_code: Key::BTN_GEAR_UP.code(),
+            toggle_code: Key::BTN_TRIGGER_HAPPY1.code(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            map_key_down(Key::BTN_GEAR_DOWN, &b),
+            Some(HotkeyEvent::HoldSlowMoDown)
+        );
+        assert_eq!(
+            map_key_up(Key::BTN_GEAR_DOWN, &b),
+            Some(HotkeyEvent::HoldSlowMoUp)
+        );
+        assert_eq!(
+            map_key_down(Key::BTN_GEAR_UP, &b),
+            Some(HotkeyEvent::HoldTurboDown)
+        );
+        assert_eq!(
+            map_key_up(Key::BTN_GEAR_UP, &b),
+            Some(HotkeyEvent::HoldTurboUp)
+        );
+        assert_eq!(
+            map_key_down(Key::BTN_TRIGGER_HAPPY1, &b),
+            Some(HotkeyEvent::Toggle)
+        );
+
+        b.apply_steam_paddle_preset();
+        assert_eq!(
+            map_key_down(Key::KEY_F13, &b),
+            Some(HotkeyEvent::HoldSlowMoDown)
+        );
+        assert_eq!(
+            map_key_up(Key::KEY_F13, &b),
+            Some(HotkeyEvent::HoldSlowMoUp)
+        );
+        assert_eq!(
+            map_key_down(Key::KEY_F14, &b),
+            Some(HotkeyEvent::HoldTurboDown)
+        );
+        assert_eq!(map_key_up(Key::KEY_F14, &b), Some(HotkeyEvent::HoldTurboUp));
     }
 }

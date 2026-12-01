@@ -23,7 +23,7 @@ Whether you want **cinematic bullet-time (`0.25x`)** to dodge a boss attack, **i
 
 ## ✨ Features
 
-- **⚡ Speedhack & Bullet-Time (`0.05x` – `50.0x`)** — Instant toggle, quick presets, fine stepping, and **momentary Hold-to-Turbo / Hold-to-Slow-Mo** (defaults to `Mouse5` / `Mouse4`, rebindable to any keyboard key, mouse button, or gamepad button).
+- **⚡ Speedhack & Bullet-Time (`0.05x` – `50.0x`)** — Instant toggle, quick presets, fine stepping, and **momentary Hold-to-Turbo / Hold-to-Slow-Mo** (defaults to `Mouse5` / `Mouse4`, rebindable to any keyboard key including `F13`–`F24`, mouse button, gamepad button, or Steam Controller / Steam Deck / pro-controller back paddles).
 - **🌊 Butter-Smooth 120 ms Exponential Ramping** — Analytically integrated, sampling-rate-invariant speed transitions prevent physics explosions, ragdoll glitches, and animation snaps when switching speeds mid-frame.
 - **🎧 Smart Audio, Media & GPU Thread Bypass** — Automatically detects both named (`prctl` + `pthread_setname_np`) and unnamed (`pthread_create` + `dladdr`) PipeWire, PulseAudio, ALSA, JACK, Wine audio (`winmm`/`wasapi`/`dsound`/`mmcss`), FMOD/FAudio/Wwise/OpenAL/XAudio/Bink, GStreamer cutscene, DXVK/Vulkan, and Unreal `RTHeartBeat` threads so audio stays crisp and cutscenes don't desync.
 - **🍷 Deep Steam Proton & Wine Compatibility (64-bit & 32-bit)**
@@ -100,6 +100,8 @@ All bindings are customizable in the GUI (keyboard keys, mouse side buttons, and
 | `Mouse5` *(hold)* | **Hold for Turbo** (`3.0x` by default) |
 | `Mouse4` *(hold)* | **Hold for Bullet-Time / Slow-Mo** (`0.35x` by default) |
 | `Numpad 1` – `5` | Quick Presets (`0.5x`, `1.0x`, `2.0x`, `3.0x`, `5.0x`) |
+
+> **Steam Controller / Steam Deck / Pro-Controller Back Paddles:** Bind native Linux `evdev` paddles (`Left Grip (Paddle)`, `Right Grip (Paddle)`, `Back Paddle 1`–`4`) directly in the GUI rebinder, or click **Steam Paddles** in **Global Hotkeys & Hold Modes** to bind Hold-to-Slow-Mo = `F13` and Hold-to-Turbo = `F14` (then map L4/R4 or Left/Right Grip to `F13`/`F14` in Steam Input).
 
 ---
 

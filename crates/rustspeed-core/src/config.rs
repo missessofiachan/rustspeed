@@ -85,6 +85,14 @@ impl HotkeyBindings {
             }
         }
     }
+
+    /// Bind Hold-to-Slow-Mo to `F13` and Hold-to-Turbo to `F14` for Steam Controller / Steam Deck
+    /// back paddles mapped via Steam Input (leaving all game face buttons, bumpers, and triggers untouched).
+    pub fn apply_steam_paddle_preset(&mut self) {
+        self.hold_slowmo_code = Key::KEY_F13.code();
+        self.hold_turbo_code = Key::KEY_F14.code();
+        self.deduplicate();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -194,6 +202,12 @@ pub fn key_name(code: u16) -> String {
         Key::BTN_MODE => "PadGuide".to_string(),
         Key::BTN_THUMBL => "PadL3".to_string(),
         Key::BTN_THUMBR => "PadR3".to_string(),
+        Key::BTN_GEAR_DOWN => "Left Grip (Paddle)".to_string(),
+        Key::BTN_GEAR_UP => "Right Grip (Paddle)".to_string(),
+        Key::BTN_TRIGGER_HAPPY1 => "Back Paddle 1".to_string(),
+        Key::BTN_TRIGGER_HAPPY2 => "Back Paddle 2".to_string(),
+        Key::BTN_TRIGGER_HAPPY3 => "Back Paddle 3".to_string(),
+        Key::BTN_TRIGGER_HAPPY4 => "Back Paddle 4".to_string(),
         _ => {
             let raw = format!("{k:?}");
             raw.strip_prefix("KEY_")
@@ -201,5 +215,105 @@ pub fn key_name(code: u16) -> String {
                 .unwrap_or(&raw)
                 .to_string()
         }
+    }
+}
+
+/// Parse a human-readable key/paddle name (e.g. `"F13"`..`"F24"`, `"Left Grip (Paddle)"`,
+/// `"BTN_GEAR_DOWN"`, `"Back Paddle 1"`..`"4"`, `"BTN_TRIGGER_HAPPY1"`..`"4"`) into its Linux
+/// `evdev` keycode.
+pub fn parse_key_code(name: &str) -> Option<u16> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Some(0);
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    match upper.as_str() {
+        "BTN_GEAR_DOWN" | "GEAR_DOWN" | "LEFT GRIP" | "LEFT GRIP (PADDLE)" => {
+            Some(Key::BTN_GEAR_DOWN.code())
+        }
+        "BTN_GEAR_UP" | "GEAR_UP" | "RIGHT GRIP" | "RIGHT GRIP (PADDLE)" => {
+            Some(Key::BTN_GEAR_UP.code())
+        }
+        "BTN_TRIGGER_HAPPY1" | "TRIGGER_HAPPY1" | "BACK PADDLE 1" => {
+            Some(Key::BTN_TRIGGER_HAPPY1.code())
+        }
+        "BTN_TRIGGER_HAPPY2" | "TRIGGER_HAPPY2" | "BACK PADDLE 2" => {
+            Some(Key::BTN_TRIGGER_HAPPY2.code())
+        }
+        "BTN_TRIGGER_HAPPY3" | "TRIGGER_HAPPY3" | "BACK PADDLE 3" => {
+            Some(Key::BTN_TRIGGER_HAPPY3.code())
+        }
+        "BTN_TRIGGER_HAPPY4" | "TRIGGER_HAPPY4" | "BACK PADDLE 4" => {
+            Some(Key::BTN_TRIGGER_HAPPY4.code())
+        }
+        "F13" | "KEY_F13" => Some(Key::KEY_F13.code()),
+        "F14" | "KEY_F14" => Some(Key::KEY_F14.code()),
+        "F15" | "KEY_F15" => Some(Key::KEY_F15.code()),
+        "F16" | "KEY_F16" => Some(Key::KEY_F16.code()),
+        "F17" | "KEY_F17" => Some(Key::KEY_F17.code()),
+        "F18" | "KEY_F18" => Some(Key::KEY_F18.code()),
+        "F19" | "KEY_F19" => Some(Key::KEY_F19.code()),
+        "F20" | "KEY_F20" => Some(Key::KEY_F20.code()),
+        "F21" | "KEY_F21" => Some(Key::KEY_F21.code()),
+        "F22" | "KEY_F22" => Some(Key::KEY_F22.code()),
+        "F23" | "KEY_F23" => Some(Key::KEY_F23.code()),
+        "F24" | "KEY_F24" => Some(Key::KEY_F24.code()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_and_parses_back_paddles_and_f13_to_f24() {
+        let paddles = [
+            (Key::BTN_GEAR_DOWN, "Left Grip (Paddle)"),
+            (Key::BTN_GEAR_UP, "Right Grip (Paddle)"),
+            (Key::BTN_TRIGGER_HAPPY1, "Back Paddle 1"),
+            (Key::BTN_TRIGGER_HAPPY2, "Back Paddle 2"),
+            (Key::BTN_TRIGGER_HAPPY3, "Back Paddle 3"),
+            (Key::BTN_TRIGGER_HAPPY4, "Back Paddle 4"),
+        ];
+        for (key, expected_label) in paddles {
+            assert_eq!(key_name(key.code()), expected_label);
+            assert_eq!(parse_key_code(expected_label), Some(key.code()));
+        }
+
+        let ext_fkeys = [
+            (Key::KEY_F13, "F13"),
+            (Key::KEY_F14, "F14"),
+            (Key::KEY_F15, "F15"),
+            (Key::KEY_F16, "F16"),
+            (Key::KEY_F17, "F17"),
+            (Key::KEY_F18, "F18"),
+            (Key::KEY_F19, "F19"),
+            (Key::KEY_F20, "F20"),
+            (Key::KEY_F21, "F21"),
+            (Key::KEY_F22, "F22"),
+            (Key::KEY_F23, "F23"),
+            (Key::KEY_F24, "F24"),
+        ];
+        for (key, expected_label) in ext_fkeys {
+            assert_eq!(key_name(key.code()), expected_label);
+            assert_eq!(parse_key_code(expected_label), Some(key.code()));
+            assert_eq!(
+                parse_key_code(&format!("KEY_{expected_label}")),
+                Some(key.code())
+            );
+        }
+    }
+
+    #[test]
+    fn steam_paddle_preset_binds_f13_and_f14_and_roundtrips_json() {
+        let mut hk = HotkeyBindings::default();
+        hk.apply_steam_paddle_preset();
+        assert_eq!(hk.hold_slowmo_code, Key::KEY_F13.code());
+        assert_eq!(hk.hold_turbo_code, Key::KEY_F14.code());
+
+        let json = serde_json::to_string(&hk).expect("serialize hotkeys");
+        let parsed: HotkeyBindings = serde_json::from_str(&json).expect("deserialize hotkeys");
+        assert_eq!(parsed, hk);
     }
 }
