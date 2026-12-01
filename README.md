@@ -13,7 +13,7 @@
 <br />
 <br />
 
-<img src="docs/screenshot.png" alt="rustspeed GUI control panel hooked into Warhammer 40,000: Boltgun" width="380" />
+<img src="docs/screenshot.png" alt="rustspeed GUI control panel hooked into Warhammer 40,000: Boltgun 2" width="380" />
 
 </div>
 
