@@ -35,6 +35,7 @@ pub struct ControllerEngine {
     pub active_profile_exe: Option<String>,
     pub rebinding: Option<RebindTarget>,
     pub hold_state: Option<(HoldMode, bool, f64)>,
+    pub last_save_error: Option<String>,
     persist_to_disk: bool,
 }
 
@@ -91,6 +92,7 @@ impl ControllerEngine {
             active_profile_exe: None,
             rebinding: None,
             hold_state: None,
+            last_save_error: None,
             persist_to_disk,
         }
     }
@@ -127,9 +129,11 @@ impl ControllerEngine {
         );
     }
 
-    pub fn save_config(&self) {
+    pub fn save_config(&mut self) {
         if self.persist_to_disk {
-            self.config.save();
+            self.last_save_error = self.config.save().err().map(|error| error.to_string());
+        } else {
+            self.last_save_error = None;
         }
     }
 
@@ -399,6 +403,32 @@ mod tests {
         assert!(!eng.config.profiles.contains_key("game_b.exe"));
 
         eng.handle_hotkey_event(HotkeyEvent::HoldTurboUp, None);
+        assert!(!eng.active);
+        assert!((eng.speed - 2.0).abs() < 1e-9);
+
+        let _ = std::fs::remove_file(&shm_path);
+    }
+
+    #[test]
+    fn overlapping_holds_restore_the_previous_active_state() {
+        let shm_path = PathBuf::from(format!(
+            "/dev/shm/rustspeed_hold_test_{}.shm",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&shm_path);
+        let shm = ShmHandle::open_or_create(Some(shm_path.clone())).expect("open test shm");
+        let mut eng = ControllerEngine::with_persistence(shm, AppConfig::default(), false);
+
+        eng.begin_hold(HoldMode::Turbo, 3.0);
+        eng.begin_hold(HoldMode::SlowMo, 0.35);
+        assert!((eng.speed - 0.35).abs() < 1e-9);
+
+        eng.end_hold(HoldMode::Turbo);
+        assert!((eng.speed - 0.35).abs() < 1e-9);
+        assert!(eng.hold_state.is_some());
+
+        eng.end_hold(HoldMode::SlowMo);
+        assert!(eng.hold_state.is_none());
         assert!(!eng.active);
         assert!((eng.speed - 2.0).abs() < 1e-9);
 

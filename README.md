@@ -43,6 +43,8 @@ Whether you want **cinematic bullet-time (`0.25x`)** to dodge a boss attack, **i
   - Event-driven `poll()` + `inotify` **hotplug global hotkeys** (with `uaccess` ACL rescan & disconnect hold-release safety) that work natively on **Wayland**, fullscreen **Gamescope**, and **X11**.
   - Automatic **dual-controller guard** so `rustspeed-cli daemon` yields hotkeys while `rustspeed-gui` is open and resumes when you close it.
   - Built-in **`rustspeed-cli doctor`** self-check, active clock-source telemetry (`clocks=[mono,mono_raw,kuser,rdtsc,wait,real]`), and machine-readable `rustspeed-cli status --json` (including armed state) for **Waybar / Polybar / EWW / MangoHud** status bars.
+  - Crash-atomic configuration saves with explicit GUI/CLI error reporting.
+  - Fail-closed SHM process-slot registration: if all process slots are occupied, new hooks bypass instead of entering an invalid state.
 
 ---
 

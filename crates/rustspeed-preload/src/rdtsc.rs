@@ -386,8 +386,7 @@ fn ensure_handler_installed() {
             // CRITICAL: `SA_ONSTACK` is required for 32-bit and 64-bit Wine/Proton!
             // Without `SA_ONSTACK`, delivering SIGSEGV on a Win32 PE thread pushes a Linux
             // signal frame onto the tiny/guarded Win32 stack instead of Wine's `sigaltstack`.
-            sa.sa_flags =
-                libc::SA_SIGINFO | libc::SA_NODEFER | libc::SA_RESTART | libc::SA_ONSTACK;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER | libc::SA_RESTART | libc::SA_ONSTACK;
             libc::sigemptyset(&mut sa.sa_mask);
             let _ = call_real_sigaction(libc::SIGSEGV, &sa, &mut prev);
             write_old_sigaction(prev);

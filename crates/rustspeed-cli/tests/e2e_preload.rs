@@ -511,7 +511,9 @@ fn run_advanced_child_probe() {
     // 3. Test live RAII `ExcludedThreadState` increment & decrement on named thread exit
     let shm = ShmHandle::open_or_create(None).expect("open child shm");
     assert_eq!(
-        shm.state().slots[0].bypassed_threads.load(Ordering::Relaxed),
+        shm.state().slots[0]
+            .bypassed_threads
+            .load(Ordering::Relaxed),
         0
     );
 
@@ -532,7 +534,9 @@ fn run_advanced_child_probe() {
     handle.join().expect("join audio thread");
 
     assert_eq!(
-        shm.state().slots[0].bypassed_threads.load(Ordering::Relaxed),
+        shm.state().slots[0]
+            .bypassed_threads
+            .load(Ordering::Relaxed),
         0,
         "expected bypassed_threads to drop back to 0 when audio thread exited"
     );
@@ -611,9 +615,8 @@ fn run_phase2_child_probe() {
             tv_nsec: 0,
         };
         libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now_virt);
-        let deadline_ns = (now_virt.tv_sec as u64) * 1_000_000_000
-            + (now_virt.tv_nsec as u64)
-            + 160_000_000;
+        let deadline_ns =
+            (now_virt.tv_sec as u64) * 1_000_000_000 + (now_virt.tv_nsec as u64) + 160_000_000;
         let abs_ts = libc::timespec {
             tv_sec: (deadline_ns / 1_000_000_000) as libc::time_t,
             tv_nsec: (deadline_ns % 1_000_000_000) as libc::c_long,
@@ -638,9 +641,8 @@ fn run_phase2_child_probe() {
 
         // Also test `SYS_futex_waitv` (449) if supported by the running Linux kernel (>= 5.16)
         libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now_virt);
-        let dl2_ns = (now_virt.tv_sec as u64) * 1_000_000_000
-            + (now_virt.tv_nsec as u64)
-            + 160_000_000;
+        let dl2_ns =
+            (now_virt.tv_sec as u64) * 1_000_000_000 + (now_virt.tv_nsec as u64) + 160_000_000;
         let kts = KernelTimespec64 {
             tv_sec: (dl2_ns / 1_000_000_000) as i64,
             tv_nsec: (dl2_ns % 1_000_000_000) as i64,
@@ -687,7 +689,10 @@ fn run_phase2_child_probe() {
             },
         };
         let t0 = raw_real_mono_ms();
-        assert_eq!(libc::timerfd_settime(tfd, 0, &spec, std::ptr::null_mut()), 0);
+        assert_eq!(
+            libc::timerfd_settime(tfd, 0, &spec, std::ptr::null_mut()),
+            0
+        );
         let mut expirations: u64 = 0;
         let n = libc::read(
             tfd,
@@ -806,7 +811,9 @@ fn run_phase2_child_probe() {
 fn run_dladdr_child_probe() {
     unsafe {
         let shm = ShmHandle::open_or_create(None).expect("open shm before unnamed worker");
-        let base_bypassed = shm.state().slots[0].bypassed_threads.load(Ordering::Relaxed);
+        let base_bypassed = shm.state().slots[0]
+            .bypassed_threads
+            .load(Ordering::Relaxed);
         let mut pt: libc::pthread_t = std::mem::zeroed();
         assert_eq!(
             libc::pthread_create(

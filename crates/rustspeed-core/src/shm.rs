@@ -397,7 +397,7 @@ impl ShmHandle {
     ) {
         let now_mono = raw_clock_ns(libc::CLOCK_MONOTONIC);
         let now_real = raw_clock_ns(libc::CLOCK_REALTIME);
-        self.state().update_timing(
+        let _ = self.state().update_timing(
             now_mono,
             now_real,
             active,
@@ -600,8 +600,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_registration_when_all_process_slots_are_full() {
+        let path = PathBuf::from(format!(
+            "/dev/shm/rustspeed_slots_test_{}.shm",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let handle = ShmHandle::open_or_create(Some(path.clone())).expect("open shm");
+
+        let now_mono = raw_clock_ns(libc::CLOCK_MONOTONIC);
+        let foreign_ns = self_pid_ns_ino().wrapping_add(42).max(1);
+        for (idx, slot) in handle.state().slots.iter().enumerate() {
+            slot.pid.store(100_001 + idx as u32, Ordering::Relaxed);
+            slot.pid_ns_ino.store(foreign_ns, Ordering::Relaxed);
+            slot.last_heartbeat_ns.store(now_mono, Ordering::Relaxed);
+            SharedSpeedState::write_cstr(&slot.name, &format!("game_{idx}.exe"));
+        }
+        assert!(
+            handle.register_process(200_001, "overflow.exe").is_none(),
+            "overflow registration must fail closed"
+        );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn shm_roundtrip_multi_slot_and_foreign_pid_ns_resilience() {
-        let path = PathBuf::from(format!("/dev/shm/rustspeed_test_{}.shm", std::process::id()));
+        let path = PathBuf::from(format!(
+            "/dev/shm/rustspeed_test_{}.shm",
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&path);
         let handle = ShmHandle::open_or_create(Some(path.clone())).expect("open shm");
         handle.set_all(true, 3.5, true, false, true, true, true);

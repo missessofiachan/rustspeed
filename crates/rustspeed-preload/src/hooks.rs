@@ -491,26 +491,26 @@ impl ClockTracker {
             // Seed secondary monotonic trackers with `TRACK_MONO`'s accumulated virtual drift
             // so `CLOCK_MONOTONIC`, `CLOCK_MONOTONIC_RAW`, `CLOCK_MONOTONIC_COARSE`, and
             // `CLOCK_BOOTTIME` share a coherent virtual timeline if queried lazily mid-session.
-            let initial_virt = if !std::ptr::eq(self, &TRACK_MONO)
-                && !std::ptr::eq(self, &TRACK_REALTIME)
-            {
-                let mono_s = TRACK_MONO.seq.load(Ordering::Acquire);
-                if mono_s >= 2 && (mono_s & 1) == 0 {
-                    let m_real = TRACK_MONO.anchor_real_ns.load(Ordering::Relaxed);
-                    let m_virt = TRACK_MONO.anchor_virt_ns.load(Ordering::Relaxed);
-                    let drift = (m_virt as i128) - (m_real as i128);
-                    ((real_ns as i128) + drift).max(0) as u64
+            let initial_virt =
+                if !std::ptr::eq(self, &TRACK_MONO) && !std::ptr::eq(self, &TRACK_REALTIME) {
+                    let mono_s = TRACK_MONO.seq.load(Ordering::Acquire);
+                    if mono_s >= 2 && (mono_s & 1) == 0 {
+                        let m_real = TRACK_MONO.anchor_real_ns.load(Ordering::Relaxed);
+                        let m_virt = TRACK_MONO.anchor_virt_ns.load(Ordering::Relaxed);
+                        let drift = (m_virt as i128) - (m_real as i128);
+                        ((real_ns as i128) + drift).max(0) as u64
+                    } else {
+                        real_ns
+                    }
                 } else {
                     real_ns
-                }
-            } else {
-                real_ns
-            };
+                };
             self.seq.store(1, Ordering::Release);
             fence(Ordering::Release);
             self.anchor_real_ns.store(real_ns, Ordering::Relaxed);
             self.anchor_virt_ns.store(initial_virt, Ordering::Relaxed);
-            self.frac_ns_bits.store(0.0_f64.to_bits(), Ordering::Relaxed);
+            self.frac_ns_bits
+                .store(0.0_f64.to_bits(), Ordering::Relaxed);
             self.current_speed_bits
                 .store(target_speed.to_bits(), Ordering::Relaxed);
             self.ramping.store(false, Ordering::Relaxed);
@@ -555,12 +555,8 @@ impl ClockTracker {
         } else {
             // Actively ramping: analytically integrate `v(t)` over `delta_real`
             if delta_real > 0 {
-                let (ns_spd, scaled_delta, cont) = integrate_exponential_ramp(
-                    prev_speed,
-                    target_speed,
-                    delta_real,
-                    RAMP_TAU_SECS,
-                );
+                let (ns_spd, scaled_delta, cont) =
+                    integrate_exponential_ramp(prev_speed, target_speed, delta_real, RAMP_TAU_SECS);
                 next_speed = ns_spd;
                 let scaled = scaled_delta + frac;
                 let inc = if scaled > 0.0 { scaled as u64 } else { 0 };
@@ -752,7 +748,11 @@ pub(crate) fn virtual_mono_ns_signal_safe() -> u64 {
         virt
     } else {
         let shadow = LAST_VIRT_MONO_NS.load(Ordering::Relaxed);
-        if shadow != 0 { shadow } else { real_ns }
+        if shadow != 0 {
+            shadow
+        } else {
+            real_ns
+        }
     }
 }
 
@@ -1065,10 +1065,7 @@ pub unsafe extern "C" fn __vdso_clock_gettime(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn gettimeofday(
-    tv: *mut libc::timeval,
-    tz: *mut c_void,
-) -> libc::c_int {
+pub unsafe extern "C" fn gettimeofday(tv: *mut libc::timeval, tz: *mut c_void) -> libc::c_int {
     if !tz.is_null() {
         std::ptr::write_bytes(tz as *mut u8, 0, std::mem::size_of::<libc::timezone>());
     }
@@ -1131,10 +1128,7 @@ static REAL_TIMESPEC_GET: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut(
 
 /// C11 `timespec_get` hook (`TIME_UTC == 1`).
 #[no_mangle]
-pub unsafe extern "C" fn timespec_get(
-    ts: *mut libc::timespec,
-    base: libc::c_int,
-) -> libc::c_int {
+pub unsafe extern "C" fn timespec_get(ts: *mut libc::timespec, base: libc::c_int) -> libc::c_int {
     const TIME_UTC: libc::c_int = 1;
     if base == TIME_UTC && !ts.is_null() {
         let Some(mut ns) = raw_clock_ns_any(libc::CLOCK_REALTIME) else {
@@ -1314,7 +1308,11 @@ pub unsafe extern "C" fn ioctl(
 
                 let mut local = *user_args;
                 local.timeout = translate_abs_deadline_ns(clk_id, user_args.timeout, &p);
-                let ret = raw_ioctl(fd, request, &mut local as *mut NtsyncWaitArgs as *mut c_void);
+                let ret = raw_ioctl(
+                    fd,
+                    request,
+                    &mut local as *mut NtsyncWaitArgs as *mut c_void,
+                );
                 user_args.index = local.index;
                 return ret;
             }
@@ -1526,14 +1524,10 @@ type PthreadCondClockwaitFn = unsafe extern "C" fn(
     *const libc::timespec,
 ) -> libc::c_int;
 
-type SemTimedwaitFn =
-    unsafe extern "C" fn(*mut libc::sem_t, *const libc::timespec) -> libc::c_int;
+type SemTimedwaitFn = unsafe extern "C" fn(*mut libc::sem_t, *const libc::timespec) -> libc::c_int;
 
-type SemClockwaitFn = unsafe extern "C" fn(
-    *mut libc::sem_t,
-    libc::clockid_t,
-    *const libc::timespec,
-) -> libc::c_int;
+type SemClockwaitFn =
+    unsafe extern "C" fn(*mut libc::sem_t, libc::clockid_t, *const libc::timespec) -> libc::c_int;
 
 #[no_mangle]
 pub unsafe extern "C" fn pthread_cond_clockwait(
@@ -1666,8 +1660,12 @@ type PselectFn = unsafe extern "C" fn(
     *const libc::sigset_t,
 ) -> libc::c_int;
 
-type EpollWaitFn =
-    unsafe extern "C" fn(libc::c_int, *mut libc::epoll_event, libc::c_int, libc::c_int) -> libc::c_int;
+type EpollWaitFn = unsafe extern "C" fn(
+    libc::c_int,
+    *mut libc::epoll_event,
+    libc::c_int,
+    libc::c_int,
+) -> libc::c_int;
 
 type EpollPwaitFn = unsafe extern "C" fn(
     libc::c_int,
@@ -2023,10 +2021,7 @@ pub unsafe extern "C" fn __vdso_clock_gettime64(
 
 #[cfg(target_arch = "x86")]
 #[no_mangle]
-pub unsafe extern "C" fn __gettimeofday64(
-    tv: *mut Timeval64,
-    tz: *mut c_void,
-) -> libc::c_int {
+pub unsafe extern "C" fn __gettimeofday64(tv: *mut Timeval64, tz: *mut c_void) -> libc::c_int {
     if !tz.is_null() {
         std::ptr::write_bytes(tz as *mut u8, 0, std::mem::size_of::<libc::timezone>());
     }
@@ -2076,10 +2071,7 @@ static REAL_TIMESPEC_GET64: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mu
 
 #[cfg(target_arch = "x86")]
 #[no_mangle]
-pub unsafe extern "C" fn __timespec_get64(
-    ts: *mut Timespec64,
-    base: libc::c_int,
-) -> libc::c_int {
+pub unsafe extern "C" fn __timespec_get64(ts: *mut Timespec64, base: libc::c_int) -> libc::c_int {
     const TIME_UTC: libc::c_int = 1;
     if base == TIME_UTC && !ts.is_null() {
         let Some(mut ns) = raw_clock_ns_any(libc::CLOCK_REALTIME) else {
@@ -2467,11 +2459,8 @@ pub unsafe extern "C" fn __sem_clockwait64(
     clock_id: libc::clockid_t,
     abstime: *const Timespec64,
 ) -> libc::c_int {
-    type Fn64 = unsafe extern "C" fn(
-        *mut libc::sem_t,
-        libc::clockid_t,
-        *const Timespec64,
-    ) -> libc::c_int;
+    type Fn64 =
+        unsafe extern "C" fn(*mut libc::sem_t, libc::clockid_t, *const Timespec64) -> libc::c_int;
 
     let orig_ptr = resolve_next(&REAL_SEM_CLOCKWAIT64, c"__sem_clockwait64");
     if orig_ptr.is_null() {
@@ -2528,11 +2517,8 @@ pub unsafe extern "C" fn __sem_timedwait64(
 
 static REAL_DLVSYM: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
-type DlvsymFn = unsafe extern "C" fn(
-    *mut c_void,
-    *const libc::c_char,
-    *const libc::c_char,
-) -> *mut c_void;
+type DlvsymFn =
+    unsafe extern "C" fn(*mut c_void, *const libc::c_char, *const libc::c_char) -> *mut c_void;
 
 /// Intercept `dlvsym` lookups for kernel vDSO clock symbols (e.g. SDL2/SDL3/custom engines
 /// calling `dlvsym(RTLD_DEFAULT, "__vdso_clock_gettime", "LINUX_2.6")`).
@@ -2845,8 +2831,7 @@ pub unsafe extern "C" fn syscall(
     #[cfg(target_arch = "x86")]
     {
         if num == SYS_CLOCK_GETTIME64 {
-            return __clock_gettime64(a1 as libc::clockid_t, a2 as *mut Timespec64)
-                as libc::c_long;
+            return __clock_gettime64(a1 as libc::clockid_t, a2 as *mut Timespec64) as libc::c_long;
         }
         if num == SYS_CLOCK_NANOSLEEP_TIME64 {
             let err = __clock_nanosleep_time64(
@@ -2870,14 +2855,7 @@ pub unsafe extern "C" fn syscall(
             ) as libc::c_long;
         }
         if num == SYS_FUTEX_TIME64 {
-            return handle_futex_time64(
-                a1,
-                a2 as libc::c_int,
-                a3,
-                a4 as *const Timespec64,
-                a5,
-                a6,
-            );
+            return handle_futex_time64(a1, a2 as libc::c_int, a3, a4 as *const Timespec64, a5, a6);
         }
     }
 
@@ -2908,11 +2886,19 @@ mod tests {
             "RTHeartbeat",
             "dxvk-submit",
         ] {
-            assert!(is_thread_name_excluded(name), "expected {name} to be excluded");
+            assert!(
+                is_thread_name_excluded(name),
+                "expected {name} to be excluded"
+            );
         }
 
-        for name in ["GameThread", "RenderThread", "RHIThread", "TaskGraphNP 0", "Postal4-Win64-S"]
-        {
+        for name in [
+            "GameThread",
+            "RenderThread",
+            "RHIThread",
+            "TaskGraphNP 0",
+            "Postal4-Win64-S",
+        ] {
             assert!(
                 !is_thread_name_excluded(name),
                 "expected {name} NOT to be excluded"

@@ -342,8 +342,10 @@ impl HotkeyListener {
                                         capture_clone.store(false, Ordering::Release);
                                         if key == Key::KEY_ESC {
                                             on_event(HotkeyEvent::CancelCapture);
-                                        } else if matches!(key, Key::KEY_BACKSPACE | Key::KEY_DELETE)
-                                        {
+                                        } else if matches!(
+                                            key,
+                                            Key::KEY_BACKSPACE | Key::KEY_DELETE
+                                        ) {
                                             on_event(HotkeyEvent::CapturedKey(0));
                                         } else {
                                             on_event(HotkeyEvent::CapturedKey(key.code()));

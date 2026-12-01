@@ -1,7 +1,5 @@
 use std::hint::spin_loop;
-use std::sync::atomic::{
-    fence, AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering,
-};
+use std::sync::atomic::{fence, AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 /// Magic bytes: "RUSTSPED"
 pub const SHM_MAGIC: u64 = 0x5255_5354_5350_4544;
@@ -34,7 +32,11 @@ impl TimeSnapshot {
     #[inline]
     pub fn effective_speed(&self) -> f64 {
         if self.active {
-            self.speed.clamp(MIN_SPEED, MAX_SPEED)
+            if self.speed.is_finite() {
+                self.speed.clamp(MIN_SPEED, MAX_SPEED)
+            } else {
+                1.0
+            }
         } else {
             1.0
         }
@@ -85,7 +87,12 @@ impl TimeSnapshot {
 
 /// Piecewise-linear time scaling around an anchor point.
 #[inline]
-pub fn scale_timestamp(real_ns: u64, anchor_real_ns: u64, anchor_virtual_ns: u64, speed: f64) -> u64 {
+pub fn scale_timestamp(
+    real_ns: u64,
+    anchor_real_ns: u64,
+    anchor_virtual_ns: u64,
+    speed: f64,
+) -> u64 {
     if real_ns >= anchor_real_ns {
         let delta = real_ns - anchor_real_ns;
         let scaled_delta = ((delta as f64) * speed) as u64;
@@ -350,20 +357,29 @@ impl SharedSpeedState {
         new_smooth_ramp: bool,
         new_smart_audio_bypass: bool,
         new_trap_rdtsc: bool,
-    ) {
-        let clamped_speed = new_speed.clamp(MIN_SPEED, MAX_SPEED);
+    ) -> bool {
+        let clamped_speed = if new_speed.is_finite() {
+            new_speed.clamp(MIN_SPEED, MAX_SPEED)
+        } else {
+            1.0
+        };
 
         // Serialize concurrent controller writers with a bounded spin so a SIGKILLed writer
         // can never permanently wedge shared memory.
+        let mut acquired = false;
         for _ in 0..100_000 {
             if self
                 .writer_lock
                 .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
                 .is_ok()
             {
+                acquired = true;
                 break;
             }
             spin_loop();
+        }
+        if !acquired {
+            return false;
         }
 
         let prev = self.read_snapshot();
@@ -402,6 +418,7 @@ impl SharedSpeedState {
         fence(Ordering::Release);
         self.seq.store(odd_seq.wrapping_add(1), Ordering::Release);
         self.writer_lock.store(false, Ordering::Release);
+        true
     }
 
     /// Read a null-terminated UTF-8 atomic byte slice without data races.
@@ -499,6 +516,18 @@ mod tests {
     }
 
     #[test]
+    fn rejects_non_finite_speed_values() {
+        let state = new_state(0);
+        assert!(state.update_timing(0, 0, true, f64::NAN, true, false, true, true, false));
+        let snap = state.read_snapshot();
+        assert_eq!(snap.effective_speed(), 1.0);
+
+        assert!(state.update_timing(0, 0, true, f64::INFINITY, true, false, true, true, false));
+        let snap = state.read_snapshot();
+        assert_eq!(snap.effective_speed(), 1.0);
+    }
+
+    #[test]
     fn analytical_exponential_ramp_is_exact_and_subdivision_invariant() {
         // 1. Multi-second pause during a 1.0x -> 5.0x ramp must NOT average (1+5)/2 across 5s!
         let (next_spd, virt_5s, ramping) =
@@ -509,8 +538,7 @@ mod tests {
         assert!((virt_5s - 24_520_000_000.0).abs() < 1.0);
 
         // 2. Subdivision invariance: 100 steps of 2ms == 1 step of 200ms
-        let (_, single_200ms, _) =
-            integrate_exponential_ramp(1.0, 4.0, 200_000_000, RAMP_TAU_SECS);
+        let (_, single_200ms, _) = integrate_exponential_ramp(1.0, 4.0, 200_000_000, RAMP_TAU_SECS);
         let mut spd = 1.0;
         let mut sum_virt = 0.0;
         for _ in 0..100 {

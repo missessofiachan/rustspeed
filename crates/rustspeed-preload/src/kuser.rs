@@ -173,13 +173,7 @@ fn spawn_kuser_ticker() {
         .name("rustspeed-kuser".to_string())
         .spawn(|| {
             unsafe {
-                libc::prctl(
-                    libc::PR_SET_NAME,
-                    c"rustspeed-kuser".as_ptr(),
-                    0,
-                    0,
-                    0,
-                );
+                libc::prctl(libc::PR_SET_NAME, c"rustspeed-kuser".as_ptr(), 0, 0, 0);
             }
 
             let req = libc::timespec {

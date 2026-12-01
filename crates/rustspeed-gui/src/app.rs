@@ -161,8 +161,7 @@ impl RustSpeedApp {
         visuals.panel_fill = Color32::from_rgb(17, 20, 26);
         visuals.faint_bg_color = Color32::from_rgb(24, 29, 38);
         visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(24, 29, 38);
-        visuals.widgets.noninteractive.bg_stroke =
-            Stroke::new(1.0, Color32::from_rgb(45, 55, 72));
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(45, 55, 72));
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 37, 49);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(43, 53, 70);
         visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
@@ -236,14 +235,18 @@ impl RustSpeedApp {
         let log_min = 0.05_f32.ln();
         let log_max = 20.0_f32.ln();
         let map_y = |spd: f32| -> f32 {
-            let norm = ((spd.clamp(0.05, 20.0).ln() - log_min) / (log_max - log_min)).clamp(0.0, 1.0);
+            let norm =
+                ((spd.clamp(0.05, 20.0).ln() - log_min) / (log_max - log_min)).clamp(0.0, 1.0);
             rect.bottom() - 3.0 - norm * (rect.height() - 6.0)
         };
 
         // 1.0x reference baseline
         let y_one = map_y(1.0);
         painter.line_segment(
-            [Pos2::new(rect.left() + 1.0, y_one), Pos2::new(rect.right() - 1.0, y_one)],
+            [
+                Pos2::new(rect.left() + 1.0, y_one),
+                Pos2::new(rect.right() - 1.0, y_one),
+            ],
             Stroke::new(1.0, Color32::from_rgb(42, 52, 68)),
         );
 
@@ -356,12 +359,14 @@ impl eframe::App for RustSpeedApp {
 
         self.handle_window_shortcuts(ctx, &mut st);
 
-        let tel = st.shm.telemetry();
+        let mut tel = st.shm.telemetry();
         let primary_proc = tel.primary_process().cloned();
         let primary_slot = primary_proc.as_ref().map(|p| p.slot_index);
 
         st.on_primary_process(primary_proc.as_ref().map(|p| p.name.as_str()));
-        st.sync_from_shm_snapshot(&tel.snapshot);
+        let fresh_tel = st.shm.telemetry();
+        st.sync_from_shm_snapshot(&fresh_tel.snapshot);
+        tel = fresh_tel;
 
         let total_calls = tel.total_hook_calls();
         let now = Instant::now();
@@ -483,6 +488,20 @@ impl eframe::App for RustSpeedApp {
                                     },
                                 );
                             });
+                        });
+                }
+
+                if let Some(error) = st.last_save_error.clone() {
+                    ui.add_space(4.0);
+                    egui::Frame::group(ui.style())
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(239, 68, 68)))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(format!("Configuration save failed: {error}"))
+                                    .small()
+                                    .color(Color32::from_rgb(248, 113, 113)),
+                            );
                         });
                 }
 

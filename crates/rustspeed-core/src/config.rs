@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use evdev::Key;
@@ -157,25 +158,40 @@ impl AppConfig {
     }
 
     /// Crash-atomic save via write-to-temp + `rename`.
-    pub fn save_to(&self, path: &Path) {
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let tmp_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
-            if fs::write(&tmp_path, &json).is_ok() {
-                if fs::rename(&tmp_path, path).is_err() {
-                    let _ = fs::write(path, &json);
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let tmp_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
+        if let Err(write_error) = fs::write(&tmp_path, &json) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(write_error);
+        }
+        if let Err(rename_error) = fs::rename(&tmp_path, path) {
+            // A direct fallback write is not atomic, but preserves usability on filesystems
+            // that do not permit renaming over an existing regular file.
+            match fs::write(path, &json) {
+                Ok(()) => Ok(()),
+                Err(fallback_error) => {
                     let _ = fs::remove_file(&tmp_path);
+                    Err(io::Error::new(
+                        fallback_error.kind(),
+                        format!(
+                            "{fallback_error}; temporary-file rename also failed: {rename_error}"
+                        ),
+                    ))
                 }
-            } else {
-                let _ = fs::write(path, &json);
             }
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+            Ok(())
         }
     }
 
-    pub fn save(&self) {
-        self.save_to(&Self::config_path());
+    pub fn save(&self) -> io::Result<()> {
+        self.save_to(&Self::config_path())
     }
 }
 
@@ -265,6 +281,32 @@ pub fn parse_key_code(name: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_and_roundtrips_configuration_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustspeed_config_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut cfg = AppConfig {
+            always_on_top: true,
+            ..AppConfig::default()
+        };
+        cfg.defaults.default_speed = 4.25;
+        cfg.save_to(&path).unwrap();
+
+        let loaded = AppConfig::load_from(&path);
+        assert!(loaded.always_on_top);
+        assert!((loaded.defaults.default_speed - 4.25).abs() < 1e-9);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn formats_and_parses_back_paddles_and_f13_to_f24() {

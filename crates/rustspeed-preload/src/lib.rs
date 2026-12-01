@@ -139,9 +139,12 @@ pub(crate) fn init_preload() {
     match filter::should_hook_process(&args, &target_filter, force_hook.as_deref()) {
         Some(display_name) => {
             let pid = std::process::id();
-            let slot_idx = handle
-                .register_process(pid, &display_name)
-                .unwrap_or(usize::MAX);
+            let Some(slot_idx) = handle.register_process(pid, &display_name) else {
+                debug_log("all SHM process slots are exhausted; bypassing");
+                drop(handle);
+                HOOK_STATE.store(STATE_BYPASS, Ordering::Release);
+                return;
+            };
             SLOT_INDEX.store(slot_idx, Ordering::Release);
 
             let raw_ptr = handle.as_mut_ptr();

@@ -105,7 +105,9 @@ fn print_help() {
     println!();
     println!("OPTIONS:");
     println!("  --target <substring>   Only hook processes matching <substring> (e.g. dow2.exe)");
-    println!("  --armed-only           Only inject if one-shot armed sentinel exists (consumes it)");
+    println!(
+        "  --armed-only           Only inject if one-shot armed sentinel exists (consumes it)"
+    );
     println!("  --force                Force hooking non-blacklisted native binaries (bypasses anti-cheat check)");
     println!("  --wine-dll             Export optional PE hook DLL paths (RUSTSPEED_WINE_DLL)");
     println!("  -h, --help             Print this help message");
@@ -281,7 +283,9 @@ fn main() -> ExitCode {
 
     let Some(preload_so) = find_preload_lib() else {
         eprintln!("[rustspeed-launch] Could not locate librustspeed_preload.so.");
-        eprintln!("  Build the workspace first (`cargo build --release`) or set RUSTSPEED_PRELOAD_SO.");
+        eprintln!(
+            "  Build the workspace first (`cargo build --release`) or set RUSTSPEED_PRELOAD_SO."
+        );
         return ExitCode::from(1);
     };
 
@@ -428,7 +432,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = env::temp_dir().join(format!("rustspeed_test_{label}_{}_{nanos}", std::process::id()));
+        let dir = env::temp_dir().join(format!(
+            "rustspeed_test_{label}_{}_{nanos}",
+            std::process::id()
+        ));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

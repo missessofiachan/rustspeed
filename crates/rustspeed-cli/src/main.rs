@@ -184,8 +184,14 @@ fn print_status_block(
     let s = tel.snapshot;
 
     println!("SHM Path           : {}", shm.path().display());
-    println!("Active             : {}", if s.active { "ON" } else { "OFF" });
-    println!("Armed              : {}", if is_armed() { "yes" } else { "no" });
+    println!(
+        "Active             : {}",
+        if s.active { "ON" } else { "OFF" }
+    );
+    println!(
+        "Armed              : {}",
+        if is_armed() { "yes" } else { "no" }
+    );
     println!(
         "Speed              : {:.2}x (effective: {:.2}x)",
         s.speed,
@@ -415,7 +421,8 @@ fn run_daemon(shm: ShmHandle, force_hotkeys: bool) -> Result<(), Box<dyn std::er
                 }
             }
 
-            ctrl.sync_from_shm_snapshot(&tel.snapshot);
+            let fresh_tel = ctrl.shm.telemetry();
+            ctrl.sync_from_shm_snapshot(&fresh_tel.snapshot);
         }
         thread::sleep(Duration::from_millis(250));
     }
@@ -481,8 +488,10 @@ fn handle_profile_cmd(action: ProfileCommands) {
         ProfileCommands::Delete { exe } => {
             let key = exe.trim().to_ascii_lowercase();
             if cfg.profiles.remove(&key).is_some() {
-                cfg.save();
-                println!("Deleted profile `{key}`.");
+                match cfg.save() {
+                    Ok(()) => println!("Deleted profile `{key}`."),
+                    Err(error) => eprintln!("Failed to save config: {error}"),
+                }
             } else {
                 println!("No saved profile found for `{key}`.");
             }
@@ -491,12 +500,16 @@ fn handle_profile_cmd(action: ProfileCommands) {
             let key = exe.trim().to_ascii_lowercase();
             if key == "defaults" || key == "default" {
                 cfg.defaults = GameProfile::default();
-                cfg.save();
-                println!("Reset `defaults` profile back to factory settings.");
+                match cfg.save() {
+                    Ok(()) => println!("Reset `defaults` profile back to factory settings."),
+                    Err(error) => eprintln!("Failed to save config: {error}"),
+                }
             } else {
                 cfg.profiles.insert(key.clone(), GameProfile::default());
-                cfg.save();
-                println!("Reset profile `{key}` back to factory settings.");
+                match cfg.save() {
+                    Ok(()) => println!("Reset profile `{key}` back to factory settings."),
+                    Err(error) => eprintln!("Failed to save config: {error}"),
+                }
             }
         }
     }
@@ -698,12 +711,18 @@ fn run_doctor(shm: &ShmHandle) {
         ],
     ) {
         Some(p) => println!("  [OK] 32-bit preload : {}", p.display()),
-        None => println!("  [--] 32-bit preload : not found (run `./scripts/build-all.sh` for 32-bit games)"),
+        None => println!(
+            "  [--] 32-bit preload : not found (run `./scripts/build-all.sh` for 32-bit games)"
+        ),
     }
 
     // 2. Shared memory & controller
     let tel = shm.telemetry();
-    println!("  [OK] Shared memory  : {} (valid, {} active slot(s))", shm.path().display(), tel.processes.len());
+    println!(
+        "  [OK] Shared memory  : {} (valid, {} active slot(s))",
+        shm.path().display(),
+        tel.processes.len()
+    );
     match tel.controller_pid {
         Some(pid) => println!("  [OK] Controller     : PID {pid}"),
         None => println!("  [--] Controller     : none running (start `rustspeed-gui` or `rustspeed-cli daemon`)"),
