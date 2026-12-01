@@ -231,6 +231,9 @@ impl HotkeyListener {
         thread::spawn(move || {
             let inotify_fd = setup_input_inotify();
             let mut pollfds: Vec<libc::pollfd> = Vec::with_capacity(16);
+            let mut pending_acl_rescan = false;
+            let mut active_hold_turbo = false;
+            let mut active_hold_slowmo = false;
 
             while !stop_clone.load(Ordering::Acquire) {
                 pollfds.clear();
@@ -262,7 +265,13 @@ impl HotkeyListener {
                     });
                 }
 
-                let timeout_ms = if inotify_fd >= 0 { -1 } else { 2000 };
+                let timeout_ms = if pending_acl_rescan {
+                    150
+                } else if inotify_fd >= 0 {
+                    -1
+                } else {
+                    2000
+                };
                 let ready = unsafe {
                     libc::poll(
                         pollfds.as_mut_ptr(),
@@ -277,11 +286,15 @@ impl HotkeyListener {
                     continue;
                 }
 
-                let mut need_rescan = ready == 0 && inotify_fd < 0;
+                let mut need_rescan = ready == 0 && (inotify_fd < 0 || pending_acl_rescan);
+                if ready == 0 && pending_acl_rescan {
+                    pending_acl_rescan = false;
+                }
                 if let Some(idx) = inotify_idx {
                     if (pollfds[idx].revents & libc::POLLIN) != 0 {
                         drain_fd(inotify_fd);
                         need_rescan = true;
+                        pending_acl_rescan = true;
                     }
                 }
 
@@ -324,6 +337,21 @@ impl HotkeyListener {
                                             map_key_up(key, &b)
                                         };
                                         if let Some(action) = mapped {
+                                            match action {
+                                                HotkeyEvent::HoldTurboDown => {
+                                                    active_hold_turbo = true;
+                                                }
+                                                HotkeyEvent::HoldTurboUp => {
+                                                    active_hold_turbo = false;
+                                                }
+                                                HotkeyEvent::HoldSlowMoDown => {
+                                                    active_hold_slowmo = true;
+                                                }
+                                                HotkeyEvent::HoldSlowMoUp => {
+                                                    active_hold_slowmo = false;
+                                                }
+                                                _ => {}
+                                            }
                                             on_event(action);
                                         }
                                     }
@@ -343,6 +371,15 @@ impl HotkeyListener {
                         known_paths.remove(&path);
                     }
                     dev_count_clone.store(devices.len(), Ordering::Release);
+                    // Release any held Turbo/SlowMo state if the input device disconnected mid-hold
+                    if active_hold_turbo {
+                        active_hold_turbo = false;
+                        on_event(HotkeyEvent::HoldTurboUp);
+                    }
+                    if active_hold_slowmo {
+                        active_hold_slowmo = false;
+                        on_event(HotkeyEvent::HoldSlowMoUp);
+                    }
                 }
 
                 if need_rescan {

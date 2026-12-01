@@ -23,6 +23,10 @@ const KUSER_ADDR: usize = 0x7ffe_0000;
 const KUSER_SIZE: usize = 4096;
 const WINE_TICK_MULTIPLIER: u32 = 0x0100_0000;
 const WIN32_FILETIME_EPOCH_100NS: u64 = 116_444_736_000_000_000;
+/// `KUSER_SHARED_DATA.QpcBypassEnabled` byte offset (identical on x86 and x86_64 Windows/Wine).
+/// Non-zero tells `ntdll!RtlQueryPerformanceCounter` to read raw `rdtsc` directly in user space,
+/// bypassing `NtQueryPerformanceCounter` -> `clock_gettime`.
+const KUSER_QPC_BYPASS_OFFSET: usize = 0x3c6;
 
 const STATE_UNCHECKED: u8 = 0;
 const STATE_PROBING: u8 = 1;
@@ -124,6 +128,17 @@ unsafe fn try_setup_kuser_shadow() -> bool {
     // another thread could observe unmapped or zeroed KUSER_SHARED_DATA.
     ptr::copy_nonoverlapping(KUSER_ADDR as *const u8, rw_map as *mut u8, KUSER_SIZE);
 
+    // Clear Wine/Proton's user-mode RDTSC QPC bypass flag (`QpcBypassEnabled` at +0x3c6)
+    // unless explicitly disabled via `RUSTSPEED_KEEP_QPC_BYPASS=1`. Without this, modern
+    // Proton runs `QueryPerformanceCounter` via raw user-space `rdtsc`, causing UE4/UE5
+    // games (e.g. Postal 4, Space Hulk: Deathwing) to ignore speed changes unless
+    // `trap_rdtsc` is enabled.
+    let qpc_bypass_ptr = (rw_map as *mut u8).add(KUSER_QPC_BYPASS_OFFSET);
+    let prev_qpc_bypass = ptr::read_volatile(qpc_bypass_ptr);
+    if prev_qpc_bypass != 0 && std::env::var_os("RUSTSPEED_KEEP_QPC_BYPASS").is_none() {
+        ptr::write_volatile(qpc_bypass_ptr, 0);
+    }
+
     let ro_map = libc::mmap(
         KUSER_ADDR as *mut c_void,
         KUSER_SIZE,
@@ -141,7 +156,9 @@ unsafe fn try_setup_kuser_shadow() -> bool {
 
     KUSER_RW_PTR.store(rw_map as *mut u8, Ordering::Release);
     spawn_kuser_ticker();
-    crate::debug_log("virtualized Wine KUSER_SHARED_DATA at 0x7ffe0000");
+    crate::debug_log(&format!(
+        "virtualized Wine KUSER_SHARED_DATA at 0x7ffe0000 (QpcBypassEnabled was 0x{prev_qpc_bypass:02x})"
+    ));
     true
 }
 

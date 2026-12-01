@@ -101,6 +101,8 @@ extern "C" fn after_fork_child() {
     SLOT_INDEX.store(usize::MAX, Ordering::Relaxed);
     HOOK_STATE.store(STATE_BYPASS, Ordering::Release);
     kuser::reset_on_fork();
+    #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+    rdtsc::reset_on_fork();
 }
 
 /// Initialize the preload hook: open shared memory, check process filter, and
@@ -187,6 +189,8 @@ fn fini_preload() {
         .is_ok()
     {
         slot.unhooked.store(false, Ordering::Relaxed);
+        slot.clock_sources.store(0, Ordering::Relaxed);
+        slot.preload_active.store(false, Ordering::Relaxed);
         slot.hook_calls.store(0, Ordering::Relaxed);
         slot.effective_speed_bits
             .store(1.0_f64.to_bits(), Ordering::Relaxed);

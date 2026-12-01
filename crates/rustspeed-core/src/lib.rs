@@ -9,8 +9,10 @@ pub mod math;
 pub mod shm;
 
 pub use math::{
-    integrate_exponential_ramp, scale_timestamp, AttachedProcessSlot, SharedSpeedState,
-    TimeSnapshot, MAX_PROCESS_SLOTS, MAX_SPEED, MIN_SPEED, RAMP_TAU_SECS, SHM_MAGIC, SHM_VERSION,
+    format_clock_sources, integrate_exponential_ramp, scale_timestamp, AttachedProcessSlot,
+    SharedSpeedState, TimeSnapshot, CLOCK_SRC_KUSER, CLOCK_SRC_MONO, CLOCK_SRC_MONO_RAW,
+    CLOCK_SRC_RDTSC, CLOCK_SRC_REALTIME, CLOCK_SRC_WAIT, MAX_PROCESS_SLOTS, MAX_SPEED, MIN_SPEED,
+    RAMP_TAU_SECS, SHM_MAGIC, SHM_VERSION,
 };
 #[cfg(unix)]
 pub use shm::{

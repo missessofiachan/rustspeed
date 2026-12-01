@@ -5,7 +5,8 @@ use std::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Or
 use std::sync::OnceLock;
 
 use rustspeed_core::{
-    integrate_exponential_ramp, ns_to_timespec, timespec_to_ns, SharedSpeedState,
+    integrate_exponential_ramp, ns_to_timespec, timespec_to_ns, SharedSpeedState, CLOCK_SRC_KUSER,
+    CLOCK_SRC_MONO, CLOCK_SRC_MONO_RAW, CLOCK_SRC_RDTSC, CLOCK_SRC_REALTIME, CLOCK_SRC_WAIT,
     MAX_PROCESS_SLOTS, RAMP_TAU_SECS,
 };
 
@@ -16,11 +17,14 @@ use crate::{hook_mode, HookMode};
 const EXCLUDED_THREAD_PREFIXES: &[&str] = &[
     // rustspeed's own internal KUSER_SHARED_DATA ticker thread
     "rustspeed-",
-    // PipeWire / PulseAudio / ALSA
+    // PipeWire / PulseAudio / ALSA / JACK
     "data-loop",
     "pw-data",
     "pw-",
     "pipewire",
+    "spa-",
+    "alsa",
+    "jack",
     "module-rt",
     "threaded-ml",
     "pulse",
@@ -30,7 +34,12 @@ const EXCLUDED_THREAD_PREFIXES: &[&str] = &[
     "winealsa",
     "wine_dsound",
     "wine_mmdevapi",
-    // Common game audio engines (FMOD / FAudio / Wwise / OpenAL / XAudio / SDL / Unreal)
+    "wine_winmm",
+    "winmm",
+    "waveout",
+    "mmcss",
+    "avrt",
+    // Common game audio engines (FMOD / FAudio / Wwise / OpenAL / XAudio / SDL / Unreal / Bink)
     "fdmixer",
     "fdstreamer",
     "fmod",
@@ -40,17 +49,24 @@ const EXCLUDED_THREAD_PREFIXES: &[&str] = &[
     "sdl_audio",
     "sdlaudio",
     "xaudio",
+    "xact",
     "wasapi",
     "ak::",
     "wwise",
     "criware",
     "miles",
+    "bink",
+    "sound",
     "audiomixer",
     "audiothread",
     // Engine hang watchdogs & cutscene media decoders (Unreal Engine / Proton GStreamer)
     "rtheartbeat",
     "fmediaticker",
     "gldisplay",
+    "gst-",
+    "aqueue",
+    "vqueue",
+    "multiqueue",
     // DXVK / Vulkan / CUDA / GPU driver / shader-cache worker threads
     "dxvk-",
     "[vk",
@@ -68,15 +84,21 @@ const EXCLUDED_DSO_SUBSTRINGS: &[&str] = &[
     "libasound",
     "libjack",
     "libsndio",
+    "libportaudio",
     "libfmod",
     "libfaudio",
     "libopenal",
+    "libwwise",
+    "libxaudio",
+    "libbink",
     "winepulse.drv",
     "winepipewire.drv",
     "winealsa.drv",
     "wineoss.drv",
+    "winegstreamer",
     "libgst",
     "libavcodec",
+    "libswresample",
     "libvulkan_",
     "libglx_",
     "libnvidia-",
@@ -130,15 +152,42 @@ const EXCLUDED_THREAD_SUBSTRINGS: &[&str] = &[
     "audio",
     "soundthread",
     "soundmixer",
+    "soundengine",
+    "mixer",
     "mmdevapi",
     "dsound",
+    "directsound",
     "wasapi",
+    "waveout",
+    "winmm",
+    "mmcss",
+    "xaudio",
+    "faudio",
+    "xact",
     "fmod",
     "wwise",
+    "audiokinetic",
     "openal",
+    "bink",
+    "alsa",
+    "jack",
     "pulse",
     "pipewire",
 ];
+
+#[inline]
+fn is_thread_name_excluded(raw_name: &str) -> bool {
+    if raw_name.is_empty() {
+        return false;
+    }
+    let name = raw_name.to_ascii_lowercase();
+    EXCLUDED_THREAD_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+        || EXCLUDED_THREAD_SUBSTRINGS
+            .iter()
+            .any(|sub| name.contains(sub))
+}
 
 fn check_current_thread_name_excluded() -> bool {
     let mut buf = [0u8; 16];
@@ -150,13 +199,8 @@ fn check_current_thread_name_excluded() -> bool {
     if len == 0 {
         return false;
     }
-    let name = String::from_utf8_lossy(&buf[..len]).to_ascii_lowercase();
-    EXCLUDED_THREAD_PREFIXES
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-        || EXCLUDED_THREAD_SUBSTRINGS
-            .iter()
-            .any(|sub| name.contains(sub))
+    let name = String::from_utf8_lossy(&buf[..len]);
+    is_thread_name_excluded(&name)
 }
 
 /// Check whether `addr` resides inside a known audio, media-decoder, or GPU driver shared object.
@@ -285,7 +329,11 @@ fn is_excluded_thread(
         }
         let count = st.calls;
         st.calls = count.wrapping_add(1);
-        if (count < 8 || (count & 0x1ff) == 0) && check_current_thread_name_excluded() {
+        // Check eagerly during thread startup (Wine/Proton names audio threads via
+        // `SetThreadDescription` after the first few timer calls) and periodically after.
+        if (count < 32 || (count < 512 && (count & 0x1f) == 0) || (count & 0x1ff) == 0)
+            && check_current_thread_name_excluded()
+        {
             st.excluded = true;
             st.ensure_counted(state, slot_idx);
             return true;
@@ -440,17 +488,35 @@ impl ClockTracker {
     fn update_locked(&self, real_ns: u64, target_speed: f64, smooth_ramp: bool) -> (u64, f64) {
         let s0 = self.seq.load(Ordering::Relaxed);
         if s0 == 0 {
+            // Seed secondary monotonic trackers with `TRACK_MONO`'s accumulated virtual drift
+            // so `CLOCK_MONOTONIC`, `CLOCK_MONOTONIC_RAW`, `CLOCK_MONOTONIC_COARSE`, and
+            // `CLOCK_BOOTTIME` share a coherent virtual timeline if queried lazily mid-session.
+            let initial_virt = if !std::ptr::eq(self, &TRACK_MONO)
+                && !std::ptr::eq(self, &TRACK_REALTIME)
+            {
+                let mono_s = TRACK_MONO.seq.load(Ordering::Acquire);
+                if mono_s >= 2 && (mono_s & 1) == 0 {
+                    let m_real = TRACK_MONO.anchor_real_ns.load(Ordering::Relaxed);
+                    let m_virt = TRACK_MONO.anchor_virt_ns.load(Ordering::Relaxed);
+                    let drift = (m_virt as i128) - (m_real as i128);
+                    ((real_ns as i128) + drift).max(0) as u64
+                } else {
+                    real_ns
+                }
+            } else {
+                real_ns
+            };
             self.seq.store(1, Ordering::Release);
             fence(Ordering::Release);
             self.anchor_real_ns.store(real_ns, Ordering::Relaxed);
-            self.anchor_virt_ns.store(real_ns, Ordering::Relaxed);
+            self.anchor_virt_ns.store(initial_virt, Ordering::Relaxed);
             self.frac_ns_bits.store(0.0_f64.to_bits(), Ordering::Relaxed);
             self.current_speed_bits
                 .store(target_speed.to_bits(), Ordering::Relaxed);
             self.ramping.store(false, Ordering::Relaxed);
             fence(Ordering::Release);
             self.seq.store(2, Ordering::Release);
-            return (real_ns, target_speed);
+            return (initial_virt, target_speed);
         }
 
         let was_ramping = self.ramping.load(Ordering::Relaxed);
@@ -573,10 +639,22 @@ static TRACK_BOOTTIME: ClockTracker = ClockTracker::new();
 static TRACK_REALTIME: ClockTracker = ClockTracker::new();
 
 #[inline]
+fn record_clock_source(p: &ActiveParams, bit: u8) {
+    if let Some((state, slot_idx, _)) = p.state_slot {
+        let cell = &state.slots[slot_idx].clock_sources;
+        if (cell.load(Ordering::Relaxed) & bit) == 0 {
+            cell.fetch_or(bit, Ordering::Relaxed);
+        }
+    }
+}
+
+#[inline]
 fn publish_mono_telemetry(p: &ActiveParams, real_ns: u64, virt_ns: u64, cur_speed: f64) {
     LAST_VIRT_MONO_NS.store(virt_ns, Ordering::Relaxed);
+    record_clock_source(p, CLOCK_SRC_MONO);
     if let Some((state, slot_idx, flushed)) = p.state_slot {
         crate::kuser::maybe_sync_kuser(real_ns, virt_ns, || {
+            record_clock_source(p, CLOCK_SRC_KUSER);
             if p.hook_realtime {
                 if let Some(real_wall) = raw_clock_ns_any(libc::CLOCK_REALTIME) {
                     TRACK_REALTIME.advance(real_wall, p.speed, p.smooth_ramp).0
@@ -648,7 +726,13 @@ pub(crate) fn virtual_mono_ns_signal_safe() -> u64 {
     let real_ns = raw_clock_ns_any(libc::CLOCK_MONOTONIC).unwrap_or(0);
 
     let (speed, smooth) = match hook_mode() {
-        HookMode::Active(state, _) => {
+        HookMode::Active(state, slot_idx) => {
+            if slot_idx < MAX_PROCESS_SLOTS {
+                let cell = &state.slots[slot_idx].clock_sources;
+                if (cell.load(Ordering::Relaxed) & CLOCK_SRC_RDTSC) == 0 {
+                    cell.fetch_or(CLOCK_SRC_RDTSC, Ordering::Relaxed);
+                }
+            }
             let snap = state.read_snapshot();
             (snap.effective_speed(), snap.smooth_ramp)
         }
@@ -718,6 +802,7 @@ fn raw_clock_ns_any(clk_id: libc::clockid_t) -> Option<u64> {
 
 #[inline]
 fn translate_abs_deadline_ns(clk_id: libc::clockid_t, target_ns: u64, p: &ActiveParams) -> u64 {
+    record_clock_source(p, CLOCK_SRC_WAIT);
     let tracker = if let Some(t) = tracker_for_monotonic(clk_id) {
         t
     } else if is_realtime_clock(clk_id) && p.hook_realtime {
@@ -935,9 +1020,26 @@ pub unsafe extern "C" fn clock_gettime(
         let (virt_ns, cur_speed) = tracker.advance(real_ns, p.speed, p.smooth_ramp);
         if clk_id == libc::CLOCK_MONOTONIC {
             publish_mono_telemetry(&p, real_ns, virt_ns, cur_speed);
+        } else if clk_id == libc::CLOCK_MONOTONIC_RAW {
+            record_clock_source(&p, CLOCK_SRC_MONO_RAW);
+            if let Some((state, slot_idx, true)) = p.state_slot {
+                let drift_ms = ((virt_ns as i128) - (real_ns as i128)) / 1_000_000;
+                state.slots[slot_idx]
+                    .effective_speed_bits
+                    .store(cur_speed.to_bits(), Ordering::Relaxed);
+                state.slots[slot_idx]
+                    .virtual_drift_ms
+                    .store(drift_ms as i64, Ordering::Relaxed);
+                if let Some(now_mono) = raw_clock_ns_any(libc::CLOCK_MONOTONIC) {
+                    state.slots[slot_idx]
+                        .last_heartbeat_ns
+                        .store(now_mono, Ordering::Relaxed);
+                }
+            }
         }
         *tp = ns_to_timespec(virt_ns);
     } else if is_realtime_clock(clk_id) && p.hook_realtime {
+        record_clock_source(&p, CLOCK_SRC_REALTIME);
         let (virt_ns, _) = TRACK_REALTIME.advance(real_ns, p.speed, p.smooth_ramp);
         *tp = ns_to_timespec(virt_ns);
     }
@@ -1215,6 +1317,7 @@ pub unsafe extern "C" fn ioctl(
 }
 
 static REAL_PTHREAD_CREATE: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static REAL_PTHREAD_SETNAME_NP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static REAL_PTHREAD_COND_TIMEDWAIT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static REAL_PTHREAD_COND_CLOCKWAIT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static REAL_SEM_TIMEDWAIT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -1268,6 +1371,38 @@ pub unsafe extern "C" fn pthread_create(
     }
 
     orig(thread, attr, start_routine, arg)
+}
+
+/// Intercept `pthread_setname_np` so Wine/Proton and native game threads that rename themselves
+/// to an audio/mixer/driver name after creation are excluded immediately on the very next call.
+#[no_mangle]
+pub unsafe extern "C" fn pthread_setname_np(
+    thread: libc::pthread_t,
+    name: *const libc::c_char,
+) -> libc::c_int {
+    type PthreadSetnameNpFn =
+        unsafe extern "C" fn(libc::pthread_t, *const libc::c_char) -> libc::c_int;
+    let orig_ptr = resolve_next(&REAL_PTHREAD_SETNAME_NP, c"pthread_setname_np");
+    if orig_ptr.is_null() {
+        return libc::ENOSYS;
+    }
+    let orig: PthreadSetnameNpFn = std::mem::transmute(orig_ptr);
+    let ret = orig(thread, name);
+    if ret == 0 && !name.is_null() && libc::pthread_equal(thread, libc::pthread_self()) != 0 {
+        if let Ok(s) = CStr::from_ptr(name).to_str() {
+            let excluded = is_thread_name_excluded(s);
+            let _ = TLS_EX.try_with(|cell| {
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    if excluded {
+                        st.excluded = true;
+                    } else {
+                        st.calls = 0;
+                    }
+                }
+            });
+        }
+    }
+    ret
 }
 
 /// Lock-free 16-entry ring mapping `timerfd` file descriptors to their `clockid_t`.
@@ -1844,6 +1979,21 @@ pub unsafe extern "C" fn __clock_gettime64(
         let (virt_ns, cur_speed) = tracker.advance(real_ns, p.speed, p.smooth_ramp);
         if clk_id == libc::CLOCK_MONOTONIC {
             publish_mono_telemetry(&p, real_ns, virt_ns, cur_speed);
+        } else if clk_id == libc::CLOCK_MONOTONIC_RAW {
+            if let Some((state, slot_idx, true)) = p.state_slot {
+                let drift_ms = ((virt_ns as i128) - (real_ns as i128)) / 1_000_000;
+                state.slots[slot_idx]
+                    .effective_speed_bits
+                    .store(cur_speed.to_bits(), Ordering::Relaxed);
+                state.slots[slot_idx]
+                    .virtual_drift_ms
+                    .store(drift_ms as i64, Ordering::Relaxed);
+                if let Some(now_mono) = raw_clock_ns_any(libc::CLOCK_MONOTONIC) {
+                    state.slots[slot_idx]
+                        .last_heartbeat_ns
+                        .store(now_mono, Ordering::Relaxed);
+                }
+            }
         }
         *tp = ns_to_timespec64(virt_ns);
     } else if is_realtime_clock(clk_id) && p.hook_realtime {
@@ -2724,4 +2874,41 @@ pub unsafe extern "C" fn syscall(
     }
 
     call_real_syscall(num, a1, a2, a3, a4, a5, a6)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_thread_name_excluded;
+
+    #[test]
+    fn excludes_audio_and_driver_thread_names() {
+        for name in [
+            "AudioThread",
+            "FAudioDevice",
+            "AudioMixerRende",
+            "wine_pulse_main",
+            "winepipewire",
+            "FMOD mixer",
+            "SoundEngine",
+            "DirectSound",
+            "AK::EventMgr",
+            "spa-data-loop",
+            "alsa-sink",
+            "wine_winmm",
+            "bink_audio",
+            "mmcss",
+            "RTHeartbeat",
+            "dxvk-submit",
+        ] {
+            assert!(is_thread_name_excluded(name), "expected {name} to be excluded");
+        }
+
+        for name in ["GameThread", "RenderThread", "RHIThread", "TaskGraphNP 0", "Postal4-Win64-S"]
+        {
+            assert!(
+                !is_thread_name_excluded(name),
+                "expected {name} NOT to be excluded"
+            );
+        }
+    }
 }

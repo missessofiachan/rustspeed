@@ -105,6 +105,8 @@ enum Commands {
         #[command(subcommand)]
         action: ProfileCommands,
     },
+    /// Run a self-check of preload libraries, shared memory, and global hotkey permissions
+    Doctor,
 }
 
 #[derive(Subcommand)]
@@ -241,7 +243,7 @@ fn print_status_block(
                 );
             } else {
                 println!(
-                    "  [slot {}] {}{}{} (PID {}, {}, ramped={:.2}x, drift={:+.2}s, {} bypassed threads, {} calls)",
+                    "  [slot {}] {}{}{} (PID {}, {}, ramped={:.2}x, drift={:+.2}s, clocks=[{}], {} bypassed threads, {} calls)",
                     p.slot_index,
                     p.name,
                     prim_tag,
@@ -250,6 +252,7 @@ fn print_status_block(
                     st,
                     p.effective_speed,
                     drift_sec,
+                    rustspeed_core::format_clock_sources(p.clock_sources),
                     p.bypassed_threads,
                     p.hook_calls
                 );
@@ -607,8 +610,97 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Options updated: scale_sleep={ss}, hook_realtime={hr}, smooth_ramp={sr}, smart_audio_bypass={sab}, trap_rdtsc={tr}"
             );
         }
+        Commands::Doctor => {
+            run_doctor(&shm);
+        }
         Commands::Profile { .. } => unreachable!(),
     }
 
     Ok(())
+}
+
+fn run_doctor(shm: &ShmHandle) {
+    use std::path::PathBuf;
+    println!("rustspeed doctor");
+    println!("================");
+
+    // 1. Preload libraries (64-bit & 32-bit)
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let find_first = |rel_candidates: &[&str], abs_candidates: &[&str]| -> Option<PathBuf> {
+        if let Some(ref dir) = exe_dir {
+            for rel in rel_candidates {
+                let p = dir.join(rel);
+                if p.exists() {
+                    return Some(p.canonicalize().unwrap_or(p));
+                }
+            }
+        }
+        abs_candidates
+            .iter()
+            .map(PathBuf::from)
+            .find(|p| p.exists())
+    };
+
+    match find_first(
+        &[
+            "librustspeed_preload.so",
+            "../lib/librustspeed_preload.so",
+            "../lib64/librustspeed_preload.so",
+        ],
+        &[
+            "/usr/local/lib/librustspeed_preload.so",
+            "/usr/lib64/librustspeed_preload.so",
+            "/usr/lib/librustspeed_preload.so",
+        ],
+    ) {
+        Some(p) => println!("  [OK] 64-bit preload : {}", p.display()),
+        None => println!("  [!!] 64-bit preload : NOT FOUND (run `cargo build --release`)"),
+    }
+
+    match find_first(
+        &[
+            "librustspeed_preload_32.so",
+            "../lib32/librustspeed_preload.so",
+            "../lib/librustspeed_preload_32.so",
+        ],
+        &[
+            "/usr/local/lib32/librustspeed_preload.so",
+            "/usr/lib32/librustspeed_preload.so",
+        ],
+    ) {
+        Some(p) => println!("  [OK] 32-bit preload : {}", p.display()),
+        None => println!("  [--] 32-bit preload : not found (run `./scripts/build-all.sh` for 32-bit games)"),
+    }
+
+    // 2. Shared memory & controller
+    let tel = shm.telemetry();
+    println!("  [OK] Shared memory  : {} (valid, {} active slot(s))", shm.path().display(), tel.processes.len());
+    match tel.controller_pid {
+        Some(pid) => println!("  [OK] Controller     : PID {pid}"),
+        None => println!("  [--] Controller     : none running (start `rustspeed-gui` or `rustspeed-cli daemon`)"),
+    }
+
+    // 3. Global evdev hotkey access
+    let readable_evdev = std::fs::read_dir("/dev/input")
+        .ok()
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_str()
+                        .map(|n| n.starts_with("event"))
+                        .unwrap_or(false)
+                })
+                .filter(|e| std::fs::File::open(e.path()).is_ok())
+                .count()
+        })
+        .unwrap_or(0);
+    if readable_evdev > 0 {
+        println!("  [OK] Input hotkeys  : {readable_evdev} readable /dev/input/event* device(s)");
+    } else {
+        println!("  [!!] Input hotkeys  : no readable /dev/input/event* devices (run `sudo usermod -aG input $USER` and re-login)");
+    }
 }

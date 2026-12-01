@@ -41,7 +41,7 @@ use windows_sys::Win32::System::Performance::QueryPerformanceFrequency;
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 
-/// Wine/Windows core system & audio DLLs whose internal IATs must NOT be patched.
+/// Wine/Windows core system & audio/media DLLs whose internal IATs must NOT be patched.
 const SKIP_MODULES: &[&str] = &[
     "ntdll.dll",
     "kernelbase.dll",
@@ -49,12 +49,17 @@ const SKIP_MODULES: &[&str] = &[
     "winmm.dll",
     "dsound.dll",
     "mmdevapi.dll",
-    "xaudio2_7.dll",
-    "xaudio2_8.dll",
-    "xaudio2_9.dll",
+    "audioses.dll",
+    "avrt.dll",
+    "faudio.dll",
+    "openal32.dll",
+    "soft_oal.dll",
+    "mss32.dll",
+    "mss64.dll",
     "winepulse.drv",
     "winealsa.drv",
     "winepipewire.drv",
+    "winegstreamer.dll",
     "rustspeed_wine.dll",
     "rustspeed_wine32.dll",
 ];
@@ -267,7 +272,8 @@ fn current_win_params() -> WinParams {
     if my_pid != 0 {
         for slot in &state.slots[..MAX_PROCESS_SLOTS] {
             if slot.pid.load(Ordering::Relaxed) == my_pid
-                && slot.unhooked.load(Ordering::Relaxed)
+                && (slot.unhooked.load(Ordering::Relaxed)
+                    || slot.preload_active.load(Ordering::Relaxed))
             {
                 return WinParams {
                     speed: 1.0,
@@ -406,6 +412,12 @@ fn should_skip_module(lower_name: &str) -> bool {
     SKIP_MODULES.contains(&lower_name)
         || lower_name.starts_with("api-ms-win-")
         || lower_name.starts_with("ext-ms-win-")
+        || lower_name.starts_with("xaudio2_")
+        || lower_name.starts_with("x3daudio")
+        || lower_name.starts_with("xactengine")
+        || lower_name.starts_with("xapofx")
+        || lower_name.starts_with("fmod")
+        || lower_name.starts_with("bink")
 }
 
 unsafe fn map_shared_memory() {

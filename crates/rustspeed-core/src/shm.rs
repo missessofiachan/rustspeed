@@ -141,6 +141,7 @@ pub struct ProcessSlotInfo {
     pub foreign_pid_ns: bool,
     pub name: String,
     pub unhooked: bool,
+    pub clock_sources: u8,
     pub hook_calls: u64,
     pub effective_speed: f64,
     pub virtual_drift_ms: i64,
@@ -429,6 +430,8 @@ impl ShmHandle {
                     .is_ok()
             {
                 slot.unhooked.store(false, Ordering::Relaxed);
+                slot.clock_sources.store(0, Ordering::Relaxed);
+                slot.preload_active.store(true, Ordering::Relaxed);
                 slot.hook_calls.store(0, Ordering::Relaxed);
                 slot.effective_speed_bits
                     .store(1.0_f64.to_bits(), Ordering::Relaxed);
@@ -489,6 +492,8 @@ impl ShmHandle {
                     .is_ok()
             {
                 slot.unhooked.store(false, Ordering::Release);
+                slot.clock_sources.store(0, Ordering::Relaxed);
+                slot.preload_active.store(false, Ordering::Relaxed);
                 slot.hook_calls.store(0, Ordering::Relaxed);
                 slot.effective_speed_bits
                     .store(1.0_f64.to_bits(), Ordering::Relaxed);
@@ -516,6 +521,7 @@ impl ShmHandle {
                     foreign_pid_ns: slot_ns != 0 && my_ns != 0 && slot_ns != my_ns,
                     name: SharedSpeedState::read_cstr(&slot.name),
                     unhooked: slot.unhooked.load(Ordering::Acquire),
+                    clock_sources: slot.clock_sources.load(Ordering::Relaxed),
                     hook_calls: slot.hook_calls.load(Ordering::Relaxed),
                     effective_speed: f64::from_bits(
                         slot.effective_speed_bits.load(Ordering::Relaxed),

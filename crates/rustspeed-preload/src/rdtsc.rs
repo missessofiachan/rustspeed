@@ -163,12 +163,55 @@ unsafe fn raw_monotonic_raw_ns() -> u64 {
     }
 }
 
-/// Calibrate TSC ticks per nanosecond (GHz) over ~1.5 ms using raw `CLOCK_MONOTONIC_RAW`,
+/// Query exact TSC frequency in GHz from CPUID leaf `0x15` (Time Stamp Counter / Core Crystal
+/// Clock) when supported by the CPU (`eax != 0 && ebx != 0 && ecx != 0`).
+#[inline]
+fn cpuid_tsc_ghz() -> Option<f64> {
+    #[cfg(target_arch = "x86_64")]
+    let (max_leaf, ratio_denom, ratio_num, crystal_hz) = {
+        let leaf0 = core::arch::x86_64::__cpuid(0);
+        if leaf0.eax < 0x15 {
+            return None;
+        }
+        let leaf15 = core::arch::x86_64::__cpuid(0x15);
+        (leaf0.eax, leaf15.eax, leaf15.ebx, leaf15.ecx)
+    };
+    #[cfg(target_arch = "x86")]
+    let (max_leaf, ratio_denom, ratio_num, crystal_hz) = {
+        let leaf0 = core::arch::x86::__cpuid(0);
+        if leaf0.eax < 0x15 {
+            return None;
+        }
+        let leaf15 = core::arch::x86::__cpuid(0x15);
+        (leaf0.eax, leaf15.eax, leaf15.ebx, leaf15.ecx)
+    };
+    let _ = max_leaf;
+    if ratio_denom != 0 && ratio_num != 0 && crystal_hz != 0 {
+        let tsc_hz = (crystal_hz as f64) * (ratio_num as f64) / (ratio_denom as f64);
+        let ghz = tsc_hz * 1e-9;
+        if (0.5..=10.0).contains(&ghz) {
+            return Some(ghz);
+        }
+    }
+    None
+}
+
+/// Calibrate TSC ticks per nanosecond (GHz) using CPUID leaf `0x15` when available,
+/// falling back to a ~1.5 ms measurement against raw `CLOCK_MONOTONIC_RAW`,
 /// and anchor `(BASE_HW_TSC, BASE_VIRT_NS)` so emulated TSC continues smoothly from hardware TSC.
 fn calibrate_tsc_ghz() -> f64 {
     let cached = TSC_GHZ_BITS.load(Ordering::Acquire);
     if cached != 0 {
         return f64::from_bits(cached);
+    }
+
+    if let Some(ghz) = cpuid_tsc_ghz() {
+        let tsc = unsafe { read_hw_tsc() };
+        let virt_anchor = virtual_mono_ns_signal_safe();
+        BASE_HW_TSC.store(tsc, Ordering::Relaxed);
+        BASE_VIRT_NS.store(virt_anchor, Ordering::Relaxed);
+        TSC_GHZ_BITS.store(ghz.to_bits(), Ordering::Release);
+        return ghz;
     }
 
     let (ns0, t0) = unsafe {
@@ -397,4 +440,10 @@ pub fn sync_thread_tsc_trap(want_trap: bool) {
             t.set(false);
         }
     });
+}
+
+/// Re-enable hardware `RDTSC` in a `fork()`ed child so non-`exec` children never inherit
+/// `PR_TSC_SIGSEGV` from a trapped parent thread.
+pub fn reset_on_fork() {
+    let _ = unsafe { libc::prctl(libc::PR_SET_TSC, libc::PR_TSC_ENABLE, 0, 0, 0) };
 }

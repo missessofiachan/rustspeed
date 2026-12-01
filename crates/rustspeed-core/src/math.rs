@@ -129,12 +129,53 @@ pub fn integrate_exponential_ramp(
     }
 }
 
+/// Bitmask flags for `AttachedProcessSlot::clock_sources` telemetry.
+pub const CLOCK_SRC_MONO: u8 = 1 << 0;
+pub const CLOCK_SRC_MONO_RAW: u8 = 1 << 1;
+pub const CLOCK_SRC_REALTIME: u8 = 1 << 2;
+pub const CLOCK_SRC_KUSER: u8 = 1 << 3;
+pub const CLOCK_SRC_RDTSC: u8 = 1 << 4;
+pub const CLOCK_SRC_WAIT: u8 = 1 << 5;
+
+/// Format a `clock_sources` bitmask as a compact human-readable list (e.g. `"mono,kuser,wait"`).
+pub fn format_clock_sources(mask: u8) -> String {
+    let mut parts = Vec::with_capacity(6);
+    if (mask & CLOCK_SRC_MONO) != 0 {
+        parts.push("mono");
+    }
+    if (mask & CLOCK_SRC_MONO_RAW) != 0 {
+        parts.push("mono_raw");
+    }
+    if (mask & CLOCK_SRC_REALTIME) != 0 {
+        parts.push("real");
+    }
+    if (mask & CLOCK_SRC_KUSER) != 0 {
+        parts.push("kuser");
+    }
+    if (mask & CLOCK_SRC_RDTSC) != 0 {
+        parts.push("rdtsc");
+    }
+    if (mask & CLOCK_SRC_WAIT) != 0 {
+        parts.push("wait");
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(",")
+    }
+}
+
 /// Per-process slot inside `SharedSpeedState` supporting up to 8 concurrent hooked games/helpers.
 #[repr(C, align(64))]
 pub struct AttachedProcessSlot {
     pub pid: AtomicU32,
     pub unhooked: AtomicBool,
-    pub _pad0: [u8; 3],
+    /// Bitmask of `CLOCK_SRC_*` timing APIs observed from this process.
+    pub clock_sources: AtomicU8,
+    /// `true` while `librustspeed_preload.so` owns timing hooks in this process (prevents
+    /// `rustspeed_wine.dll` from double-scaling QPC/TickCount if both are loaded).
+    pub preload_active: AtomicBool,
+    pub _pad0: u8,
     pub hook_calls: AtomicU64,
     /// Live post-ramp speed currently applied by `ClockTracker` (`f64::to_bits`).
     pub effective_speed_bits: AtomicU64,
@@ -238,6 +279,8 @@ impl SharedSpeedState {
         for slot in &self.slots {
             slot.pid.store(0, Ordering::Relaxed);
             slot.unhooked.store(false, Ordering::Relaxed);
+            slot.clock_sources.store(0, Ordering::Relaxed);
+            slot.preload_active.store(false, Ordering::Relaxed);
             slot.hook_calls.store(0, Ordering::Relaxed);
             slot.effective_speed_bits
                 .store(1.0_f64.to_bits(), Ordering::Relaxed);

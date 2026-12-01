@@ -162,7 +162,19 @@ fn main() -> ExitCode {
 
     // Prepend our .so (and optional 32-bit multilib .so) to any existing LD_PRELOAD (preserving Steam overlay!)
     let mut preload_entries = vec![preload_so.to_string_lossy().into_owned()];
+    let mut pv_ro_dirs: Vec<String> = Vec::new();
+    let mut push_parent_dir = |p: &PathBuf| {
+        if let Some(dir) = p.parent() {
+            let s = dir.to_string_lossy().into_owned();
+            if !s.is_empty() && !pv_ro_dirs.contains(&s) {
+                pv_ro_dirs.push(s);
+            }
+        }
+    };
+    push_parent_dir(&preload_so);
+
     if let Some(preload_32) = find_preload_lib_32() {
+        push_parent_dir(&preload_32);
         preload_entries.push(preload_32.to_string_lossy().into_owned());
     } else {
         eprintln!(
@@ -181,6 +193,38 @@ fn main() -> ExitCode {
         .env("LD_PRELOAD", new_ld_preload)
         .env("RUSTSPEED_SHM_PATH", &shm_path)
         .env("RUSTSPEED_WIN_SHM_PATH", &win_shm_path);
+
+    // Ensure Steam Pressure Vessel containers can read our `.so` directory even when installed
+    // under `/usr/local/lib`, `/opt`, or custom paths outside `$HOME`.
+    if !pv_ro_dirs.is_empty() {
+        let mut combined = env::var("PRESSURE_VESSEL_FILESYSTEMS_RO").unwrap_or_default();
+        for dir in pv_ro_dirs {
+            if !combined.split(':').any(|e| e == dir) {
+                if !combined.is_empty() {
+                    combined.push(':');
+                }
+                combined.push_str(&dir);
+            }
+        }
+        cmd.env("PRESSURE_VESSEL_FILESYSTEMS_RO", combined);
+    }
+
+    // If SHM lives outside `/dev/shm` (e.g. `$XDG_RUNTIME_DIR` or custom path), expose it RW.
+    if !shm_path.starts_with("/dev/shm/") {
+        if let Some(shm_dir) = PathBuf::from(&shm_path).parent() {
+            let shm_dir_str = shm_dir.to_string_lossy().into_owned();
+            if !shm_dir_str.is_empty() {
+                let mut combined = env::var("PRESSURE_VESSEL_FILESYSTEMS_RW").unwrap_or_default();
+                if !combined.split(':').any(|e| e == shm_dir_str) {
+                    if !combined.is_empty() {
+                        combined.push(':');
+                    }
+                    combined.push_str(&shm_dir_str);
+                }
+                cmd.env("PRESSURE_VESSEL_FILESYSTEMS_RW", combined);
+            }
+        }
+    }
 
     // Do NOT force `PIPEWIRE_LATENCY` or `PULSE_LATENCY_MSEC`: modern Proton (`winepipewire`)
     // negotiates its exact WASAPI period (e.g. 512/48000 for XAudio2 2.7), and forcing a larger
