@@ -136,7 +136,9 @@ pub(crate) fn init_preload() {
         SharedSpeedState::read_cstr(&handle.state().target_filter)
     };
 
-    match filter::should_hook_process(&args, &target_filter, force_hook.as_deref()) {
+    let env = filter::ProcessEnv::from_current_env();
+
+    match filter::should_hook_process_with_env(&args, &target_filter, force_hook.as_deref(), &env) {
         Some(display_name) => {
             let pid = std::process::id();
             let Some(slot_idx) = handle.register_process(pid, &display_name) else {
@@ -156,7 +158,7 @@ pub(crate) fn init_preload() {
 
             SHM_PTR.store(raw_ptr, Ordering::Release);
             HOOK_STATE.store(STATE_HOOKED, Ordering::Release);
-            if display_name.ends_with(".exe") {
+            if display_name.ends_with(".exe") || env.is_wine_child {
                 kuser::start_probing();
             }
             debug_log(&format!(

@@ -196,11 +196,67 @@ pub fn basename_lower(arg: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Runtime environment hints used for auto-detection and Steam AppID / install-path matching.
+#[derive(Debug, Default, Clone)]
+pub struct ProcessEnv {
+    /// True when running inside a Wine/Proton child process (e.g. `WINESERVERSOCKET` or
+    /// `WINEPRELOADRESERVE` is set), which also catches games that overwrite `argv[0]`.
+    pub is_wine_child: bool,
+    /// `STEAM_COMPAT_APP_ID` or `SteamAppId`, if present.
+    pub steam_app_id: Option<String>,
+    /// `STEAM_COMPAT_INSTALL_PATH`, if present.
+    pub steam_install_path: Option<String>,
+}
+
+impl ProcessEnv {
+    pub fn from_current_env() -> Self {
+        let is_wine_child = std::env::var_os("WINESERVERSOCKET").is_some()
+            || std::env::var_os("WINEPRELOADRESERVE").is_some();
+        let steam_app_id = std::env::var("STEAM_COMPAT_APP_ID")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("SteamAppId")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let steam_install_path = std::env::var("STEAM_COMPAT_INSTALL_PATH")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        Self {
+            is_wine_child,
+            steam_app_id,
+            steam_install_path,
+        }
+    }
+}
+
+fn matches_steam_app_id(filter_lower: &str, app_id: &str) -> bool {
+    let id = app_id.trim().to_ascii_lowercase();
+    if id.is_empty() {
+        return false;
+    }
+    filter_lower == id
+        || filter_lower == format!("app{id}")
+        || filter_lower == format!("steam_app_{id}")
+}
+
 /// Decide whether the current process should be hooked, and return its display name if so.
+#[cfg(test)]
 pub fn should_hook_process(
     args: &[String],
     target_filter: &str,
     force_hook: Option<&str>,
+) -> Option<String> {
+    should_hook_process_with_env(args, target_filter, force_hook, &ProcessEnv::default())
+}
+
+/// Decide whether the current process should be hooked using explicit environment hints.
+pub fn should_hook_process_with_env(
+    args: &[String],
+    target_filter: &str,
+    force_hook: Option<&str>,
+    env: &ProcessEnv,
 ) -> Option<String> {
     if args.is_empty() {
         return None;
@@ -233,25 +289,42 @@ pub fn should_hook_process(
         .map(|a| basename_lower(a))
         .find(|base| base.ends_with(".exe"));
 
-    // Fail closed: require an explicit target filter when RUSTSPEED_FORCE_HOOK is not set.
+    // Always protect critical Wine daemons even if matched by auto-detect or a broad filter.
+    if let Some(ref exe) = exe_name {
+        if is_blacklisted(exe) {
+            return None;
+        }
+    } else if WINE_LOADERS.contains(&first_base.as_str()) {
+        return None;
+    }
+
     let filter_trimmed = target_filter.trim().to_ascii_lowercase();
+
+    // Auto-detect mode when Target Filter is empty: hook any non-blacklisted Windows `.exe`
+    // or Wine child process (catching games that overwrite `argv[0]`, e.g. `game=prophecy`).
     if filter_trimmed.is_empty() {
+        if let Some(exe) = exe_name {
+            return Some(exe);
+        }
+        if env.is_wine_child {
+            return Some(first_base);
+        }
         return None;
     }
 
     let joined = args.join(" ").to_ascii_lowercase();
-    if joined.contains(&filter_trimmed) {
-        // Still protect critical Wine daemons even with a broad filter
-        if let Some(ref exe) = exe_name {
-            if is_blacklisted(exe) {
-                return None;
-            }
-            return Some(exe.clone());
-        }
-        if WINE_LOADERS.contains(&first_base.as_str()) {
-            return None;
-        }
-        return Some(first_base);
+    let matched = joined.contains(&filter_trimmed)
+        || env
+            .steam_app_id
+            .as_deref()
+            .is_some_and(|id| matches_steam_app_id(&filter_trimmed, id))
+        || env
+            .steam_install_path
+            .as_deref()
+            .is_some_and(|p| p.to_ascii_lowercase().contains(&filter_trimmed));
+
+    if matched {
+        return Some(exe_name.unwrap_or(first_base));
     }
 
     None
@@ -301,19 +374,77 @@ mod tests {
     }
 
     #[test]
-    fn fails_closed_when_target_filter_empty() {
+    fn auto_detects_proton_and_wine_games_when_target_filter_empty() {
         let proton_args = vec![
             "/home/user/.steam/proton/files/bin/wine64-preloader".to_string(),
             "Z:\\home\\user\\Games\\EldenRing\\eldenring.exe".to_string(),
         ];
-        assert_eq!(should_hook_process(&proton_args, "", None), None);
-        assert_eq!(should_hook_process(&proton_args, "   ", None), None);
+        assert_eq!(
+            should_hook_process(&proton_args, "", None),
+            Some("eldenring.exe".to_string())
+        );
+        assert_eq!(
+            should_hook_process(&proton_args, "   ", None),
+            Some("eldenring.exe".to_string())
+        );
 
+        // Wine child process that overwrote argv[0] (e.g. Inquisitor - Martyr: `game=prophecy`)
+        let wine_env = ProcessEnv {
+            is_wine_child: true,
+            ..Default::default()
+        };
+        let renamed_args = vec!["game=prophecy".to_string(), "offline=1".to_string()];
+        assert_eq!(
+            should_hook_process_with_env(&renamed_args, "", None, &wine_env),
+            Some("game=prophecy".to_string())
+        );
+
+        // Native Linux binaries still require a filter or force_hook when not a Wine child
         let native_args = vec![
             "/home/user/.local/share/Steam/steamapps/common/Hollow Knight/hollow_knight.x86_64"
                 .to_string(),
         ];
         assert_eq!(should_hook_process(&native_args, "", None), None);
+    }
+
+    #[test]
+    fn matches_steam_app_id_and_install_path() {
+        let env = ProcessEnv {
+            is_wine_child: true,
+            steam_app_id: Some("1042800".to_string()),
+            steam_install_path: Some(
+                "/mnt/games/SteamLibrary/steamapps/common/Warhammer 40,000 Inquisitor - Martyr"
+                    .to_string(),
+            ),
+        };
+        let args = vec!["game=prophecy".to_string(), "offline=1".to_string()];
+
+        assert_eq!(
+            should_hook_process_with_env(&args, "app1042800", None, &env),
+            Some("game=prophecy".to_string())
+        );
+        assert_eq!(
+            should_hook_process_with_env(&args, "1042800", None, &env),
+            Some("game=prophecy".to_string())
+        );
+        assert_eq!(
+            should_hook_process_with_env(&args, "steam_app_1042800", None, &env),
+            Some("game=prophecy".to_string())
+        );
+        assert_eq!(
+            should_hook_process_with_env(&args, "inquisitor", None, &env),
+            Some("game=prophecy".to_string())
+        );
+        assert_eq!(
+            should_hook_process_with_env(&args, "app999999", None, &env),
+            None
+        );
+
+        // Blacklisted Wine helpers are still never hooked even with a matching AppID
+        assert_eq!(
+            should_hook_process_with_env(&["C:\\windows\\system32\\winedevice.exe".into()], "app1042800", None, &env),
+            None
+        );
     }
 
     #[test]
