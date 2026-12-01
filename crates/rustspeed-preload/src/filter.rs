@@ -75,7 +75,12 @@ const BLACKLIST_BASENAMES: &[&str] = &[
     "steam-runtime-launcher-service",
     "steam-runtime-check-requirements",
     "umu-run",
+    "umu-shim",
     "proton",
+    "steam-proton",
+    "protonfixes",
+    "winetricks",
+    "lutris-wrapper",
     "reaper",
     "fossilize_replay",
     "gamemoderun",
@@ -94,6 +99,8 @@ const BLACKLIST_BASENAMES: &[&str] = &[
     "wireplumber",
     // Wine / Proton background daemons & Windows system helpers
     "wineserver",
+    "wineserver64",
+    "wineserver32",
     "wineboot.exe",
     "winepath.exe",
     "services.exe",
@@ -154,7 +161,16 @@ const BLACKLIST_PREFIXES: &[&str] = &[
 ];
 
 /// Wine loader binaries that should only be hooked when launching a non-blacklisted `.exe`.
-const WINE_LOADERS: &[&str] = &["wine", "wine64", "wine-preloader", "wine64-preloader"];
+const WINE_LOADERS: &[&str] = &[
+    "wine",
+    "wine64",
+    "wine-preloader",
+    "wine64-preloader",
+    "wine-staging",
+    "wine64-staging",
+    "wine-tkg",
+    "wine64-tkg",
+];
 
 fn is_blacklisted(base: &str) -> bool {
     BLACKLIST_BASENAMES.contains(&base) || BLACKLIST_PREFIXES.iter().any(|p| base.starts_with(p))

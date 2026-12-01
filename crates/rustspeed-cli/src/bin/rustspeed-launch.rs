@@ -319,8 +319,30 @@ fn main() -> ExitCode {
         .env("RUSTSPEED_SHM_PATH", &shm_path)
         .env("RUSTSPEED_WIN_SHM_PATH", &win_shm_path);
 
-    // Ensure Steam Pressure Vessel containers can read our `.so` directory even when installed
-    // under `/usr/local/lib`, `/opt`, or custom paths outside `$HOME`.
+    // Collect optional Wine PE DLL paths before finalizing Pressure Vessel mounts
+    let mut wine_dll_dirs: Vec<String> = Vec::new();
+    let wine_dll_64 = if enable_wine_dll {
+        find_wine_dll("rustspeed_wine.dll")
+    } else {
+        None
+    };
+    let wine_dll_32 = if enable_wine_dll {
+        find_wine_dll("rustspeed_wine32.dll")
+    } else {
+        None
+    };
+    for dll in wine_dll_64.iter().chain(wine_dll_32.iter()) {
+        push_parent_dir(dll);
+        if let Some(dir) = dll.parent() {
+            let s = dir.to_string_lossy().into_owned();
+            if !s.is_empty() && !wine_dll_dirs.contains(&s) {
+                wine_dll_dirs.push(s);
+            }
+        }
+    }
+
+    // Ensure Steam Pressure Vessel containers can read our `.so` (and optional `.dll`) directory
+    // even when installed under `/usr/local/lib`, `/opt`, or custom paths outside `$HOME`.
     if !pv_ro_dirs.is_empty() {
         let mut combined = env::var("PRESSURE_VESSEL_FILESYSTEMS_RO").unwrap_or_default();
         for dir in pv_ro_dirs {
@@ -363,13 +385,25 @@ fn main() -> ExitCode {
     }
     if enable_wine_dll {
         let mut found_any = false;
-        if let Some(dll) = find_wine_dll("rustspeed_wine.dll") {
+        if let Some(dll) = wine_dll_64 {
             cmd.env("RUSTSPEED_WINE_DLL", dll);
             found_any = true;
         }
-        if let Some(dll32) = find_wine_dll("rustspeed_wine32.dll") {
+        if let Some(dll32) = wine_dll_32 {
             cmd.env("RUSTSPEED_WINE_DLL_32", dll32);
             found_any = true;
+        }
+        if !wine_dll_dirs.is_empty() {
+            let mut combined = env::var("WINEDLLPATH").unwrap_or_default();
+            for dir in wine_dll_dirs {
+                if !combined.split(':').any(|e| e == dir) {
+                    if !combined.is_empty() {
+                        combined.push(':');
+                    }
+                    combined.push_str(&dir);
+                }
+            }
+            cmd.env("WINEDLLPATH", combined);
         }
         if !found_any {
             eprintln!(

@@ -228,6 +228,7 @@ type LoadLibWFn = unsafe extern "system" fn(*const u16) -> *mut c_void;
 
 static SHM_PTR: AtomicPtr<SharedSpeedState> = AtomicPtr::new(ptr::null_mut());
 static SELF_PID: AtomicU32 = AtomicU32::new(0);
+static SELF_EXE_BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static MODULES_SCANNED: AtomicBool = AtomicBool::new(false);
 static QPC_NS_PER_TICK_BITS: AtomicU64 = AtomicU64::new(0x4059_0000_0000_0000); // 100.0 ns default
 
@@ -269,17 +270,27 @@ fn current_win_params() -> WinParams {
         };
     }
     let my_pid = SELF_PID.load(Ordering::Relaxed);
-    if my_pid != 0 {
+    let my_base = SELF_EXE_BASE.get().map(|s| s.as_str()).unwrap_or("");
+    if my_pid != 0 || !my_base.is_empty() {
         for slot in &state.slots[..MAX_PROCESS_SLOTS] {
-            if slot.pid.load(Ordering::Relaxed) == my_pid
-                && (slot.unhooked.load(Ordering::Relaxed)
-                    || slot.preload_active.load(Ordering::Relaxed))
-            {
-                return WinParams {
-                    speed: 1.0,
-                    smooth_ramp: true,
-                    scale_sleep: false,
-                };
+            let slot_pid = slot.pid.load(Ordering::Relaxed);
+            if slot_pid == 0 || slot_pid == u32::MAX {
+                continue;
+            }
+            let pid_matches = my_pid != 0 && slot_pid == my_pid;
+            let name_matches = !my_base.is_empty()
+                && SharedSpeedState::read_cstr(&slot.name).eq_ignore_ascii_case(my_base);
+            if pid_matches || name_matches {
+                let preload_observing = slot.preload_active.load(Ordering::Relaxed)
+                    && (slot.hook_calls.load(Ordering::Relaxed) > 0
+                        || slot.clock_sources.load(Ordering::Relaxed) != 0);
+                if slot.unhooked.load(Ordering::Relaxed) || preload_observing {
+                    return WinParams {
+                        speed: 1.0,
+                        smooth_ramp: true,
+                        scale_sleep: false,
+                    };
+                }
             }
         }
     }
@@ -590,6 +601,7 @@ unsafe fn matches_target_env() -> bool {
 
     let exe_path = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
     let exe_base = exe_path.rsplit(['/', '\\']).next().unwrap_or(&exe_path);
+    let _ = SELF_EXE_BASE.set(exe_base.to_string());
     exe_base == target_lower || exe_base.contains(&target_lower) || exe_path.contains(&target_lower)
 }
 

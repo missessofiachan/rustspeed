@@ -691,15 +691,23 @@ pub(crate) fn sample_virtual_clocks_for_kuser() -> (u64, u64) {
 
     match hook_mode() {
         HookMode::Active(state, slot_idx) => {
-            if slot_idx < MAX_PROCESS_SLOTS {
-                state.slots[slot_idx]
-                    .last_heartbeat_ns
-                    .store(real_mono, Ordering::Relaxed);
-            }
             let snap = state.read_snapshot();
             let spd = snap.effective_speed();
-            let (virt_mono, _) = TRACK_MONO.advance(real_mono, spd, snap.smooth_ramp);
+            let (virt_mono, cur_speed) = TRACK_MONO.advance(real_mono, spd, snap.smooth_ramp);
             LAST_VIRT_MONO_NS.store(virt_mono, Ordering::Relaxed);
+            if slot_idx < MAX_PROCESS_SLOTS {
+                let slot = &state.slots[slot_idx];
+                if (slot.clock_sources.load(Ordering::Relaxed) & CLOCK_SRC_KUSER) == 0 {
+                    slot.clock_sources
+                        .fetch_or(CLOCK_SRC_KUSER, Ordering::Relaxed);
+                }
+                let drift_ms = ((virt_mono as i128) - (real_mono as i128)) / 1_000_000;
+                slot.effective_speed_bits
+                    .store(cur_speed.to_bits(), Ordering::Relaxed);
+                slot.virtual_drift_ms
+                    .store(drift_ms as i64, Ordering::Relaxed);
+                slot.last_heartbeat_ns.store(real_mono, Ordering::Relaxed);
+            }
             let virt_real = if snap.hook_realtime {
                 TRACK_REALTIME.advance(real_wall, spd, snap.smooth_ramp).0
             } else {

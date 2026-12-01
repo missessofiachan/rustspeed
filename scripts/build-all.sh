@@ -7,15 +7,22 @@ cd "$ROOT_DIR"
 echo "==> Building 64-bit Linux workspace (rustspeed-core, rustspeed-preload, rustspeed-cli, rustspeed-gui)..."
 cargo build --workspace --release
 
-echo "==> Built 64-bit artifacts in target/release/:"
-ls -lh target/release/librustspeed_preload.so \
-       target/release/rustspeed-launch \
-       target/release/rustspeed-cli \
-       target/release/rustspeed-gui
-
 can_link_32bit_host() {
     command -v gcc >/dev/null 2>&1 && \
         echo 'int main(void){return 0;}' | gcc -m32 -x c - -o /dev/null >/dev/null 2>&1
+}
+
+find_soldier_container() {
+    if ! command -v distrobox >/dev/null 2>&1; then
+        return 1
+    fi
+    local names
+    names="$(distrobox list --no-color 2>/dev/null | awk -F'|' 'NR>1 {gsub(/^[ \t]+|[ \t]+$/, "", $2); if ($2 != "") print $2}')"
+    if echo "$names" | grep -qx "rustspeed-soldier"; then
+        echo "rustspeed-soldier"
+        return 0
+    fi
+    return 1
 }
 
 find_distrobox_container() {
@@ -37,9 +44,31 @@ find_distrobox_container() {
     return 1
 }
 
+# If the Debian 11 (glibc 2.31) Soldier compatibility container exists, relink
+# librustspeed_preload.so inside it so Proton 5/6/7 (Soldier) and Proton 8+ (Sniper) both work.
+if SOLDIER_BOX="$(find_soldier_container)"; then
+    echo "==> Building 64-bit Soldier-compatible preload library (glibc 2.31) via distrobox ($SOLDIER_BOX)..."
+    distrobox enter "$SOLDIER_BOX" -- bash -c \
+        "export PATH=\"\$HOME/.cargo/bin:\$PATH\" && cd '$ROOT_DIR' && cargo build -p rustspeed-preload --release --target-dir target/soldier"
+    cp target/soldier/release/librustspeed_preload.so target/release/librustspeed_preload.so
+fi
+
+echo "==> Built 64-bit artifacts in target/release/:"
+ls -lh target/release/librustspeed_preload.so \
+       target/release/rustspeed-launch \
+       target/release/rustspeed-cli \
+       target/release/rustspeed-gui
+
 # Build 32-bit (i686) preload library for 32-bit Proton/Wine & native Linux games
 if rustup target list --installed 2>/dev/null | grep -q "i686-unknown-linux-gnu"; then
-    if can_link_32bit_host; then
+    if SOLDIER_BOX="$(find_soldier_container)"; then
+        echo "==> Building 32-bit Soldier-compatible preload library (glibc 2.31) via distrobox ($SOLDIER_BOX)..."
+        distrobox enter "$SOLDIER_BOX" -- bash -c \
+            "export PATH=\"\$HOME/.cargo/bin:\$PATH\" && cd '$ROOT_DIR' && cargo build -p rustspeed-preload --target i686-unknown-linux-gnu --release --target-dir target/soldier"
+        cp target/soldier/i686-unknown-linux-gnu/release/librustspeed_preload.so \
+           target/release/librustspeed_preload_32.so
+        echo "==> Copied target/release/librustspeed_preload_32.so"
+    elif can_link_32bit_host; then
         echo "==> Building 32-bit Linux preload library on host (librustspeed_preload_32.so)..."
         cargo build -p rustspeed-preload --target i686-unknown-linux-gnu --release
         cp target/i686-unknown-linux-gnu/release/librustspeed_preload.so \

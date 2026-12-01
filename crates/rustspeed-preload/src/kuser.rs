@@ -22,6 +22,7 @@ use std::thread;
 const KUSER_ADDR: usize = 0x7ffe_0000;
 const KUSER_SIZE: usize = 4096;
 const WINE_TICK_MULTIPLIER: u32 = 0x0100_0000;
+const WINDOWS_TICK_MULTIPLIER: u32 = 0x0fa0_0000;
 const WIN32_FILETIME_EPOCH_100NS: u64 = 116_444_736_000_000_000;
 /// `KUSER_SHARED_DATA.QpcBypassEnabled` byte offset (identical on x86 and x86_64 Windows/Wine).
 /// Non-zero tells `ntdll!RtlQueryPerformanceCounter` to read raw `rdtsc` directly in user space,
@@ -39,6 +40,7 @@ static LAST_PROBE_REAL_NS: AtomicU64 = AtomicU64::new(0);
 static KUSER_RW_PTR: AtomicPtr<u8> = AtomicPtr::new(ptr::null_mut());
 static LAST_UPDATE_NS: AtomicU64 = AtomicU64::new(0);
 static STOP_TICKER: AtomicBool = AtomicBool::new(false);
+static PROBE_THREAD_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Write a 64-bit timestamp into a Windows `KSYSTEM_TIME` struct at `base + offset`
 /// using the lock-free `High2Time -> LowPart -> High1Time` protocol expected by
@@ -79,7 +81,11 @@ fn has_wine_kuser_mapping() -> bool {
         return false;
     };
     maps.lines().any(|line| {
-        line.starts_with("7ffe0000-") && (line.contains(" r--s ") || line.contains(" r--p "))
+        line.starts_with("7ffe0000-")
+            && (line.contains(" r--s ")
+                || line.contains(" r--p ")
+                || line.contains(" rw-s ")
+                || line.contains(" rw-p "))
     })
 }
 
@@ -89,7 +95,7 @@ unsafe fn try_setup_kuser_shadow() -> bool {
     }
 
     let mult = ptr::read_volatile((KUSER_ADDR + 0x004) as *const u32);
-    if mult != WINE_TICK_MULTIPLIER {
+    if mult != WINE_TICK_MULTIPLIER && mult != WINDOWS_TICK_MULTIPLIER {
         return false;
     }
 
@@ -272,9 +278,90 @@ where
     }
 }
 
+/// Eagerly probe for Wine/Proton's `KUSER_SHARED_DATA` (`0x7ffe0000`) in a lightweight
+/// self-terminating background thread. This breaks the catch-22 on custom Proton/Wine builds
+/// where `QpcBypassEnabled` causes all QPC/TickCount queries to stay in user space without
+/// ever invoking glibc `clock_gettime`.
+pub fn start_probing() {
+    if std::env::var_os("RUSTSPEED_NO_KUSER").is_some() {
+        KUSER_STATE.store(STATE_ABSENT, Ordering::Release);
+        return;
+    }
+    if KUSER_STATE.load(Ordering::Acquire) != STATE_UNCHECKED {
+        return;
+    }
+    if PROBE_THREAD_STARTED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+
+    let _ = thread::Builder::new()
+        .name("rustspeed-kuser-probe".to_string())
+        .spawn(|| {
+            unsafe {
+                libc::prctl(
+                    libc::PR_SET_NAME,
+                    c"rustspeed-kuser-probe".as_ptr(),
+                    0,
+                    0,
+                    0,
+                );
+            }
+
+            let req = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 25_000_000, // 25 ms
+            };
+
+            for _ in 0..600 {
+                if STOP_TICKER.load(Ordering::Acquire) {
+                    return;
+                }
+                let state = KUSER_STATE.load(Ordering::Acquire);
+                if state == STATE_READY || state == STATE_ABSENT {
+                    return;
+                }
+                if state == STATE_UNCHECKED
+                    && KUSER_STATE
+                        .compare_exchange(
+                            STATE_UNCHECKED,
+                            STATE_PROBING,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok()
+                {
+                    let ok = unsafe { try_setup_kuser_shadow() };
+                    if ok {
+                        let rw = KUSER_RW_PTR.load(Ordering::Relaxed);
+                        if !rw.is_null() {
+                            let (virt_mono, virt_real) =
+                                crate::hooks::sample_virtual_clocks_for_kuser();
+                            if virt_mono != 0 && virt_real != 0 {
+                                LAST_UPDATE_NS.store(virt_mono, Ordering::Relaxed);
+                                unsafe {
+                                    write_all_kuser_clocks(rw, virt_mono, virt_real);
+                                }
+                            }
+                        }
+                        KUSER_STATE.store(STATE_READY, Ordering::Release);
+                        return;
+                    }
+                    KUSER_STATE.store(STATE_UNCHECKED, Ordering::Release);
+                }
+                unsafe {
+                    crate::hooks::raw_nanosleep_unhooked(&req);
+                }
+            }
+        });
+}
+
 pub fn reset_on_fork() {
     KUSER_STATE.store(STATE_ABSENT, Ordering::Release);
     KUSER_RW_PTR.store(ptr::null_mut(), Ordering::Release);
+    PROBE_THREAD_STARTED.store(false, Ordering::Release);
 }
 
 pub fn shutdown() {

@@ -153,6 +153,9 @@ pub(crate) fn init_preload() {
 
             SHM_PTR.store(raw_ptr, Ordering::Release);
             HOOK_STATE.store(STATE_HOOKED, Ordering::Release);
+            if display_name.ends_with(".exe") {
+                kuser::start_probing();
+            }
             debug_log(&format!(
                 "HOOKED target process: {display_name} (slot {slot_idx})"
             ));
