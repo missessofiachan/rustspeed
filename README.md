@@ -33,11 +33,15 @@ Whether you want **cinematic bullet-time (`0.25x`)** to dodge a boss attack, **i
   - **Full 32-bit `_TIME_BITS=64` Support** (`__clock_gettime64`, `__ioctl_time64`, `__nanosleep64`, `__timerfd_settime64`, etc.) for classic 32-bit Proton and native Linux titles.
   - **Opt-In Hardware `RDTSC` / `RDTSCP` Trapping** — Seamless hardware-anchored `SIGSEGV` (`SA_ONSTACK`) emulation for rare raw-TSC engines.
   - **Optional Windows PE Hook DLLs (`rustspeed_wine.dll` / `rustspeed_wine32.dll`)** — Cross-compiled MinGW PE64/PE32 DLLs with wait-free SeqLock IAT hooks and dynamic `LoadLibrary` patching.
+- **🛡️ Fail-Closed Single-Player Safety & Isolation**
+  - **Fail-Closed Target Filtering** — Both `rustspeed-preload` and `rustspeed-wine-dll` stay completely bypassed (`STATE_BYPASS`) unless an explicit `--target <exe>` (`RUSTSPEED_TARGET`) or SHM target filter matches the game process (or `--force` / `RUSTSPEED_FORCE_HOOK` is explicitly set).
+  - **Automatic Anti-Cheat Guard** — `rustspeed-launch` scans launch arguments, the game directory (recursively up to depth 3, skipping symlinks), and the parent directory for common anti-cheat markers (`EasyAntiCheat`, `EasyAntiCheat_EOS`, `BattlEye`, `BEService`, `BEDaisy`, `EAAntiCheat`, `GameGuard`, `nProtect`, `XignCode`, `DenuvoAntiCheat`, `PunkBuster`, `AntiCheatExpert`, `ACE-Guard`, `SGuard`, etc.) and launches cleanly without injecting if any are detected.
+  - **One-Shot `--armed-only` Mode** — Arm a single upcoming game launch from the GUI (**Arm Next Launch**) or CLI (`rustspeed-cli arm`); `rustspeed-launch --armed-only` consumes the sentinel (`$XDG_RUNTIME_DIR/rustspeed.armed`) immediately and launches cleanly without injection whenever disarmed.
 - **🖥️ Sleek `egui` Control Panel + Headless `evdev` Daemon**
-  - Live ramped vs. target speed **sparkline graph**, calls/sec rate, virtual clock drift, per-process `Unhook`/`Rehook`, and automatic **per-game saved profiles**.
+  - Live ramped vs. target speed **sparkline graph**, calls/sec rate, virtual clock drift, per-process `Unhook`/`Rehook`, live **`ARMED` / `DISARMED`** status badge + **Arm Next Launch** toggle, and automatic **per-game saved profiles**.
   - Event-driven `poll()` + `inotify` **hotplug global hotkeys** that work natively on **Wayland**, fullscreen **Gamescope**, and **X11**.
   - Automatic **dual-controller guard** so `rustspeed-cli daemon` yields hotkeys while `rustspeed-gui` is open and resumes when you close it.
-  - Machine-readable `rustspeed-cli status --json` for **Waybar / Polybar / EWW / MangoHud** status bars.
+  - Machine-readable `rustspeed-cli status --json` (including armed state) for **Waybar / Polybar / EWW / MangoHud** status bars.
 
 ---
 
@@ -67,13 +71,17 @@ sudo usermod -aG input $USER
    ```bash
    ./target/release/rustspeed-gui
    ```
-2. In **Steam** (for both **Proton** and **Linux Native** games), right-click your game → **Properties** → **Launch Options**, and paste (or click **Copy** inside the GUI):
+2. In **Steam** (for both **Proton** and **Linux Native** games), right-click your game → **Properties** → **Launch Options**, and paste (or build & **Copy** inside the GUI):
    ```text
-   /path/to/rustspeed/target/release/rustspeed-launch %command%
+   /path/to/rustspeed/target/release/rustspeed-launch --target game.exe %command%
+   ```
+   For extra safety, add `--armed-only` so Steam launches cleanly unless you click **Arm Next Launch** (or run `rustspeed-cli arm`) beforehand:
+   ```text
+   /path/to/rustspeed/target/release/rustspeed-launch --armed-only --target game.exe %command%
    ```
    Or launch any standalone native Linux game from a terminal:
    ```bash
-   ./target/release/rustspeed-launch ./path/to/game_binary
+   ./target/release/rustspeed-launch --target game_binary ./path/to/game_binary
    ```
 3. Launch the game — the GUI banner turns green and automatically loads/saves a profile for that game!
 
@@ -98,9 +106,13 @@ All bindings are customizable in the GUI (keyboard keys, mouse side buttons, and
 
 ```bash
 # Status & live terminal dashboard
-./target/release/rustspeed-cli status
+./target/release/rustspeed-cli status          # Shows active speed, armed state, and hooked games
 ./target/release/rustspeed-cli status --json   # JSON telemetry for Waybar / Polybar / scripts
 ./target/release/rustspeed-cli watch           # Live calls/sec, ramped speed, drift & bypassed threads
+
+# One-shot arm / disarm (for `rustspeed-launch --armed-only`)
+./target/release/rustspeed-cli arm
+./target/release/rustspeed-cli disarm
 
 # Headless background daemon (global hotkeys + per-game auto-profiles, no GUI needed)
 ./target/release/rustspeed-cli daemon
@@ -124,11 +136,11 @@ All bindings are customizable in the GUI (keyboard keys, mouse side buttons, and
 
 | Crate | Purpose |
 | :--- | :--- |
-| `rustspeed-core` | Wait-free SeqLock `SharedSpeedState`, analytical exponential ramp math, container-safe SHM slot liveness, `evdev` hotplug hotkey listener, atomic JSON config, and shared `ControllerEngine`. |
-| `rustspeed-preload` | 64-bit & 32-bit Linux `LD_PRELOAD` shared libraries hooking clocks, sleeps, `timerfd`, `poll`/`epoll`/`select`, Proton `NTSYNC` & `fsync` (`futex_waitv`), `dlvsym`, `syscall()`, `KUSER_SHARED_DATA`, `dladdr` audio bypass, and opt-in `RDTSC` trapping. |
-| `rustspeed-wine-dll` | Optional cross-compiled 64-bit & 32-bit Windows PE IAT hook DLLs (`QueryPerformanceCounter`, `GetTickCount*`, `timeGetTime`, `Sleep`, `LoadLibrary*`). |
-| `rustspeed-cli` | `rustspeed-launch` Steam/native wrapper and `rustspeed-cli` terminal controller, JSON status reporter, profile manager, and headless daemon. |
-| `rustspeed-gui` | Lightweight `egui` dark-slate control panel with live speed sparkline, multi-process telemetry, Steam launch-options builder (Gamescope + MangoHud), and hotkey rebinder. |
+| `rustspeed-core` | Wait-free SeqLock `SharedSpeedState`, analytical exponential ramp math, container-safe SHM slot liveness, shared one-shot armed sentinel helpers, `evdev` hotplug hotkey listener, atomic JSON config, and shared `ControllerEngine`. |
+| `rustspeed-preload` | 64-bit & 32-bit Linux `LD_PRELOAD` shared libraries with fail-closed target filtering, hooking clocks, sleeps, `timerfd`, `poll`/`epoll`/`select`, Proton `NTSYNC` & `fsync` (`futex_waitv`), `dlvsym`, `syscall()`, `KUSER_SHARED_DATA`, `dladdr` audio bypass, and opt-in `RDTSC` trapping. |
+| `rustspeed-wine-dll` | Optional cross-compiled 64-bit & 32-bit Windows PE IAT hook DLLs (`QueryPerformanceCounter`, `GetTickCount*`, `timeGetTime`, `Sleep`, `LoadLibrary*`) with fail-closed `RUSTSPEED_TARGET` matching in `DllMain`. |
+| `rustspeed-cli` | `rustspeed-launch` Steam/native wrapper (`--armed-only`, recursive anti-cheat guard, `--target`) and `rustspeed-cli` terminal controller (`arm`/`disarm`, JSON status reporter, profile manager, headless daemon). |
+| `rustspeed-gui` | Lightweight `egui` dark-slate control panel with live speed sparkline, multi-process telemetry, `ARMED`/`DISARMED` badge + **Arm Next Launch** toggle, Steam launch-options builder (`--armed-only`, Gamescope, MangoHud), and hotkey rebinder. |
 
 ---
 
