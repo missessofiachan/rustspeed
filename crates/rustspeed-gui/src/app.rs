@@ -12,7 +12,10 @@ use eframe::egui::{
 use rustspeed_core::config::{key_name, AppConfig, HotkeyBindings};
 use rustspeed_core::controller::{ControllerEngine, HoldMode, RebindTarget};
 use rustspeed_core::hotkeys::{HotkeyListener, SPEED_PRESETS};
-use rustspeed_core::{ShmHandle, MAX_PROCESS_SLOTS, MAX_SPEED, MIN_SPEED};
+use rustspeed_core::{
+    arm_next_launch, armed_sentinel_path, disarm, is_armed, ShmHandle, MAX_PROCESS_SLOTS,
+    MAX_SPEED, MIN_SPEED,
+};
 
 const SPARKLINE_CAPACITY: usize = 80;
 
@@ -64,6 +67,7 @@ pub struct RustSpeedApp {
     hotkeys: HotkeyListener,
     health: PreloadHealth,
     base_launch_bin: String,
+    wrap_armed_only: bool,
     wrap_gamescope: bool,
     wrap_mangohud: bool,
     copied_until: Option<Instant>,
@@ -134,6 +138,7 @@ impl RustSpeedApp {
             hotkeys,
             health: PreloadHealth::check(),
             base_launch_bin: Self::resolve_launch_bin(),
+            wrap_armed_only: false,
             wrap_gamescope: false,
             wrap_mangohud: false,
             copied_until: None,
@@ -187,6 +192,9 @@ impl RustSpeedApp {
             parts.push("mangohud".to_string());
         }
         parts.push(self.base_launch_bin.clone());
+        if self.wrap_armed_only {
+            parts.push("--armed-only".to_string());
+        }
         let trimmed = target_filter.trim();
         if !trimmed.is_empty() {
             parts.push(format!("--target \"{trimmed}\""));
@@ -1265,6 +1273,8 @@ impl eframe::App for RustSpeedApp {
 
                 // Steam Launch Options Builder
                 let full_cmd = self.build_launch_command(&st.target_filter);
+                let sentinel_path = armed_sentinel_path();
+                let armed = is_armed();
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -1272,6 +1282,10 @@ impl eframe::App for RustSpeedApp {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.checkbox(&mut self.wrap_mangohud, "+ MangoHud");
                             ui.checkbox(&mut self.wrap_gamescope, "+ Gamescope");
+                            ui.checkbox(&mut self.wrap_armed_only, "+ Armed-Only")
+                                .on_hover_text(
+                                    "Require clicking Arm Next Launch before injecting into the next game",
+                                );
                         });
                     });
                     ui.horizontal(|ui| {
@@ -1289,6 +1303,46 @@ impl eframe::App for RustSpeedApp {
                             ctx.copy_text(full_cmd);
                             self.copied_until = Some(Instant::now() + Duration::from_secs(2));
                         }
+                    });
+                    ui.horizontal(|ui| {
+                        let (dot_color, badge_text) = if armed {
+                            (Color32::from_rgb(251, 191, 36), "ARMED")
+                        } else {
+                            (Color32::from_rgb(148, 163, 184), "DISARMED")
+                        };
+                        Self::draw_status_dot(ui, dot_color, armed);
+                        ui.label(RichText::new(badge_text).strong().color(dot_color));
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let arm_btn = if armed {
+                                egui::Button::new(
+                                    RichText::new("Disarm")
+                                        .strong()
+                                        .color(Color32::from_rgb(251, 191, 36)),
+                                )
+                                .stroke(Stroke::new(1.0, Color32::from_rgb(245, 158, 11)))
+                            } else {
+                                egui::Button::new("Arm Next Launch")
+                            };
+                            let tooltip = if armed {
+                                format!(
+                                    "One-shot sentinel present at {}; consumed automatically by `rustspeed-launch --armed-only`",
+                                    sentinel_path.display()
+                                )
+                            } else {
+                                format!(
+                                    "Create one-shot sentinel at {} for `rustspeed-launch --armed-only`",
+                                    sentinel_path.display()
+                                )
+                            };
+                            if ui.add(arm_btn).on_hover_text(tooltip).clicked() {
+                                if armed {
+                                    let _ = disarm();
+                                } else {
+                                    let _ = arm_next_launch();
+                                }
+                            }
+                        });
                     });
                 });
             });

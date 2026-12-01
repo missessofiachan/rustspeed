@@ -34,6 +34,51 @@ pub fn default_shm_path() -> PathBuf {
     PathBuf::from("/tmp").join(filename)
 }
 
+/// One-shot armed sentinel file path used by `rustspeed-launch --armed-only` and `rustspeed-gui`.
+/// Prefers `$XDG_RUNTIME_DIR/rustspeed.armed`, falling back to `/tmp/rustspeed_<uid>.armed`.
+pub fn armed_sentinel_path() -> PathBuf {
+    if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+        let trimmed = runtime_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("rustspeed.armed");
+        }
+    }
+    let uid = unsafe { libc::getuid() };
+    PathBuf::from(format!("/tmp/rustspeed_{uid}.armed"))
+}
+
+/// Returns `true` if the one-shot armed sentinel file currently exists.
+pub fn is_armed() -> bool {
+    armed_sentinel_path().exists()
+}
+
+/// Create the one-shot armed sentinel file and return its path.
+pub fn arm_next_launch() -> io::Result<PathBuf> {
+    let path = armed_sentinel_path();
+    arm_at(&path)?;
+    Ok(path)
+}
+
+/// Remove the one-shot armed sentinel file (succeeds if already absent).
+pub fn disarm() -> io::Result<()> {
+    disarm_at(&armed_sentinel_path())
+}
+
+fn arm_at(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, b"1")
+}
+
+fn disarm_at(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Low 32 bits of `/proc/self/ns/pid` inode (`0` if unavailable), cached per process.
 pub fn self_pid_ns_ino() -> u32 {
     static NS_INO: OnceLock<u32> = OnceLock::new();
@@ -620,5 +665,33 @@ mod tests {
         drop(reader);
         drop(handle);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn armed_sentinel_lifecycle_and_idempotent_disarm() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustspeed_arm_test_{}_{}",
+            std::process::id(),
+            raw_clock_ns(libc::CLOCK_MONOTONIC)
+        ));
+        let sentinel = dir.join("rustspeed.armed");
+
+        assert!(!sentinel.exists());
+        // Disarming when already absent must succeed idempotently
+        disarm_at(&sentinel).unwrap();
+        assert!(!sentinel.exists());
+
+        // Arm creates parent dir and sentinel file
+        arm_at(&sentinel).unwrap();
+        assert!(sentinel.exists());
+
+        // Disarm removes sentinel file
+        disarm_at(&sentinel).unwrap();
+        assert!(!sentinel.exists());
+
+        // Second disarm is still Ok(())
+        disarm_at(&sentinel).unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,9 +1,100 @@
 use std::env;
+use std::fs;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use rustspeed_core::ShmHandle;
+use rustspeed_core::{armed_sentinel_path, ShmHandle};
+
+/// Case-insensitive anti-cheat markers checked in launch args and working/parent directories.
+const ANTICHEAT_MARKERS: &[&str] = &[
+    "EasyAntiCheat",
+    "BattlEye",
+    "start_protected_game.exe",
+    "BEService",
+    "EAAntiCheat",
+    "eac_launcher.exe",
+    "GameGuard",
+    "nProtect",
+    "XignCode",
+    "x3.xem",
+    "denuvo-anti-cheat",
+    "DenuvoAntiCheat",
+    "EasyAntiCheat_EOS",
+    "BEDaisy",
+    "PunkBuster",
+    "pbcl",
+    "Wellbia",
+    "AntiCheatExpert",
+    "ACE-Guard",
+    "SGuard",
+];
+
+fn match_anticheat_str(s: &str) -> Option<&'static str> {
+    let lower = s.to_ascii_lowercase();
+    for &marker in ANTICHEAT_MARKERS {
+        if lower.contains(&marker.to_ascii_lowercase()) {
+            return Some(marker);
+        }
+    }
+    None
+}
+
+/// Inspect command args and directories (each paired with its maximum recursion depth;
+/// `0` checks immediate entries only, `3` walks up to 3 levels of subdirectories).
+/// Returns the first matched marker immediately.
+fn detect_anticheat_marker(args: &[String], dirs: &[(PathBuf, usize)]) -> Option<&'static str> {
+    for arg in args {
+        if let Some(marker) = match_anticheat_str(arg) {
+            return Some(marker);
+        }
+    }
+
+    for (dir, max_depth) in dirs {
+        if let Some(marker) = check_dir_for_anticheat(dir, *max_depth) {
+            return Some(marker);
+        }
+    }
+
+    None
+}
+
+fn check_dir_for_anticheat(dir: &Path, max_depth: usize) -> Option<&'static str> {
+    if let Some(marker) = match_anticheat_str(&dir.to_string_lossy()) {
+        return Some(marker);
+    }
+
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if let Some(marker) = match_anticheat_str(&name.to_string_lossy()) {
+            return Some(marker);
+        }
+
+        if max_depth > 0 {
+            if let Ok(ft) = entry.file_type() {
+                if ft.is_symlink() {
+                    continue;
+                }
+                if ft.is_dir() {
+                    if let Some(marker) = check_dir_for_anticheat(&entry.path(), max_depth - 1) {
+                        return Some(marker);
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn exec_clean(program: &str, rest: &[String]) -> ExitCode {
+    let mut cmd = Command::new(program);
+    cmd.args(rest);
+    let err = cmd.exec();
+    eprintln!("[rustspeed-launch] Failed to exec `{program}`: {err}");
+    ExitCode::from(127)
+}
 
 fn print_help() {
     println!(
@@ -16,7 +107,8 @@ fn print_help() {
     println!();
     println!("OPTIONS:");
     println!("  --target <substring>   Only hook processes matching <substring> (e.g. dow2.exe)");
-    println!("  --force                Force hooking non-blacklisted native binaries");
+    println!("  --armed-only           Only inject if one-shot armed sentinel exists (consumes it)");
+    println!("  --force                Force hooking non-blacklisted native binaries (bypasses anti-cheat check)");
     println!("  --wine-dll             Export optional PE hook DLL paths (RUSTSPEED_WINE_DLL)");
     println!("  -h, --help             Print this help message");
     println!("  -V, --version          Print version");
@@ -106,6 +198,7 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1).peekable();
 
     let mut target_override: Option<String> = None;
+    let mut armed_only = false;
     let mut force_hook = false;
     let mut enable_wine_dll = false;
 
@@ -119,6 +212,9 @@ fn main() -> ExitCode {
         } else if arg == "--target" {
             args.next();
             target_override = args.next();
+        } else if arg == "--armed-only" {
+            args.next();
+            armed_only = true;
         } else if arg == "--force" {
             args.next();
             force_hook = true;
@@ -141,6 +237,37 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let rest: Vec<String> = args.collect();
+
+    // Fail-closed anti-cheat check (unless --force is explicitly passed)
+    if !force_hook {
+        let mut all_args = Vec::with_capacity(1 + rest.len());
+        all_args.push(program.clone());
+        all_args.extend(rest.iter().cloned());
+
+        let mut dirs_to_check = Vec::new();
+        if let Ok(cwd) = env::current_dir() {
+            // Recursive scan up to depth 3 in CWD, plus shallow check of parent directory
+            if let Some(parent) = cwd.parent() {
+                dirs_to_check.push((parent.to_path_buf(), 0));
+            }
+            dirs_to_check.push((cwd, 3));
+        }
+
+        if let Some(marker) = detect_anticheat_marker(&all_args, &dirs_to_check) {
+            eprintln!(
+                "[rustspeed-launch] Warning: anti-cheat marker `{marker}` detected; launching cleanly without injection (pass --force to override)."
+            );
+            return exec_clean(&program, &rest);
+        }
+    }
+
+    // One-shot armed sentinel check
+    if armed_only {
+        let sentinel = armed_sentinel_path();
+        if fs::remove_file(&sentinel).is_err() {
+            return exec_clean(&program, &rest);
+        }
+    }
 
     // Ensure shared memory file exists before launching the container/game
     let shm = match ShmHandle::open_or_create(None) {
@@ -257,4 +384,120 @@ fn main() -> ExitCode {
     let err = cmd.exec();
     eprintln!("[rustspeed-launch] Failed to exec `{program}`: {err}");
     ExitCode::from(127)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("rustspeed_test_{label}_{}_{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn detects_anticheat_in_command_args() {
+        let args = vec![
+            "/proton/proton".to_string(),
+            "run".to_string(),
+            "/games/EldenRing/start_protected_game.exe".to_string(),
+        ];
+        assert_eq!(
+            detect_anticheat_marker(&args, &[]),
+            Some("start_protected_game.exe")
+        );
+
+        let eac_args = vec!["C:\\Games\\Foo\\EAC_Launcher.exe".to_string()];
+        assert_eq!(
+            detect_anticheat_marker(&eac_args, &[]),
+            Some("eac_launcher.exe")
+        );
+    }
+
+    #[test]
+    fn detects_anticheat_in_directory_entries() {
+        let root = unique_temp_dir("ac_dir");
+        let sub = root.join("Binaries");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(root.join("EasyAntiCheat")).unwrap();
+
+        let args = vec!["/games/SinglePlayer/game.exe".to_string()];
+        // Shallow check of parent dir (root) detects EasyAntiCheat
+        assert_eq!(
+            detect_anticheat_marker(&args, &[(root.clone(), 0), (sub.clone(), 3)]),
+            Some("EasyAntiCheat")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_anticheat_nested_depth_3() {
+        let root = unique_temp_dir("ac_depth3");
+        let nested = root.join("Binaries").join("Win64").join("AntiCheat");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("EasyAntiCheat_EOS.dll"), b"").unwrap();
+
+        let args = vec!["/games/SinglePlayer/game.exe".to_string()];
+        assert!(detect_anticheat_marker(&args, &[(root.clone(), 3)]).is_some());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ignores_anticheat_beyond_depth_3() {
+        let root = unique_temp_dir("ac_depth4");
+        let too_deep = root.join("a").join("b").join("c").join("d");
+        fs::create_dir_all(&too_deep).unwrap();
+        fs::write(too_deep.join("EasyAntiCheat_EOS.dll"), b"").unwrap();
+
+        let args = vec!["/games/SinglePlayer/game.exe".to_string()];
+        assert_eq!(detect_anticheat_marker(&args, &[(root.clone(), 3)]), None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_expanded_anticheat_markers() {
+        let root = unique_temp_dir("ac_expanded");
+
+        for (idx, (filename, expected)) in [
+            ("GameGuard.des", "GameGuard"),
+            ("XignCode_x64.xem", "XignCode"),
+            ("DenuvoAntiCheat.dll", "DenuvoAntiCheat"),
+            ("x3.xem", "x3.xem"),
+            ("BEDaisy.sys", "BEDaisy"),
+            ("ACE-Guard64.dll", "ACE-Guard"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let case_dir = root.join(format!("case_{idx}"));
+            fs::create_dir_all(&case_dir).unwrap();
+            fs::write(case_dir.join(filename), b"").unwrap();
+            assert_eq!(
+                detect_anticheat_marker(&[], &[(case_dir.clone(), 0)]),
+                Some(*expected)
+            );
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn allows_clean_single_player_game() {
+        let root = unique_temp_dir("clean_dir");
+        fs::write(root.join("game.exe"), b"").unwrap();
+
+        let args = vec!["/games/Hades/Hades.exe".to_string()];
+        assert_eq!(detect_anticheat_marker(&args, &[(root.clone(), 3)]), None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -33,7 +33,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Module32First, Module32Next, MODULEENTRY32, TH32CS_SNAPMODULE,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleA};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingA, MapViewOfFile, FILE_MAP_READ, PAGE_READONLY,
 };
@@ -571,6 +571,28 @@ unsafe fn install_hooks() {
     }
 }
 
+/// Fail-closed target check: only attach when `RUSTSPEED_TARGET` is non-empty and matches
+/// the current executable path or basename (case-insensitive).
+unsafe fn matches_target_env() -> bool {
+    let Ok(target) = std::env::var("RUSTSPEED_TARGET") else {
+        return false;
+    };
+    let target_lower = target.trim().to_ascii_lowercase();
+    if target_lower.is_empty() {
+        return false;
+    }
+
+    let mut buf = [0u16; 1024];
+    let len = GetModuleFileNameW(ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) as usize;
+    if len == 0 || len >= buf.len() {
+        return false;
+    }
+
+    let exe_path = String::from_utf16_lossy(&buf[..len]).to_ascii_lowercase();
+    let exe_base = exe_path.rsplit(['/', '\\']).next().unwrap_or(&exe_path);
+    exe_base == target_lower || exe_base.contains(&target_lower) || exe_path.contains(&target_lower)
+}
+
 /// Standard Windows PE DLL entry point invoked by the loader.
 ///
 /// # Safety
@@ -582,6 +604,9 @@ pub unsafe extern "system" fn DllMain(
     _lpv_reserved: *mut c_void,
 ) -> BOOL {
     if fdw_reason == DLL_PROCESS_ATTACH {
+        if !matches_target_env() {
+            return TRUE;
+        }
         map_shared_memory();
         install_hooks();
     }

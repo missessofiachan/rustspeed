@@ -16,7 +16,7 @@ pub use math::{
 };
 #[cfg(unix)]
 pub use shm::{
-    default_shm_path, ns_to_timespec, pid_is_alive, raw_clock_ns, self_pid_ns_ino, slot_is_alive,
-    timespec_to_ns, ProcessSlotInfo, ShmHandle, Telemetry, CONTROLLER_HEARTBEAT_TIMEOUT_NS,
-    SLOT_HEARTBEAT_TIMEOUT_NS,
+    arm_next_launch, armed_sentinel_path, default_shm_path, disarm, is_armed, ns_to_timespec,
+    pid_is_alive, raw_clock_ns, self_pid_ns_ino, slot_is_alive, timespec_to_ns, ProcessSlotInfo,
+    ShmHandle, Telemetry, CONTROLLER_HEARTBEAT_TIMEOUT_NS, SLOT_HEARTBEAT_TIMEOUT_NS,
 };

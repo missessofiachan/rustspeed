@@ -8,7 +8,10 @@ use clap::{Parser, Subcommand};
 use rustspeed_core::config::{key_name, AppConfig, GameProfile};
 use rustspeed_core::controller::ControllerEngine;
 use rustspeed_core::hotkeys::{HotkeyEvent, HotkeyListener};
-use rustspeed_core::{ProcessSlotInfo, ShmHandle, MAX_PROCESS_SLOTS, MAX_SPEED, MIN_SPEED};
+use rustspeed_core::{
+    arm_next_launch, armed_sentinel_path, disarm, is_armed, ProcessSlotInfo, ShmHandle,
+    MAX_PROCESS_SLOTS, MAX_SPEED, MIN_SPEED,
+};
 use serde::Serialize;
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
@@ -105,6 +108,10 @@ enum Commands {
         #[command(subcommand)]
         action: ProfileCommands,
     },
+    /// Create the one-shot armed sentinel for `rustspeed-launch --armed-only`
+    Arm,
+    /// Remove the one-shot armed sentinel
+    Disarm,
     /// Run a self-check of preload libraries, shared memory, and global hotkey permissions
     Doctor,
 }
@@ -128,6 +135,7 @@ enum ProfileCommands {
 struct JsonStatusReport {
     shm_path: String,
     active: bool,
+    armed: bool,
     speed: f64,
     effective_speed: f64,
     scale_sleep: bool,
@@ -148,6 +156,7 @@ fn print_status_json(shm: &ShmHandle) -> Result<(), Box<dyn std::error::Error>> 
     let report = JsonStatusReport {
         shm_path: shm.path().display().to_string(),
         active: s.active,
+        armed: is_armed(),
         speed: s.speed,
         effective_speed: s.effective_speed(),
         scale_sleep: s.scale_sleep,
@@ -176,6 +185,7 @@ fn print_status_block(
 
     println!("SHM Path           : {}", shm.path().display());
     println!("Active             : {}", if s.active { "ON" } else { "OFF" });
+    println!("Armed              : {}", if is_armed() { "yes" } else { "no" });
     println!(
         "Speed              : {:.2}x (effective: {:.2}x)",
         s.speed,
@@ -608,6 +618,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             shm.set_all(s.active, s.speed, ss, hr, sr, sab, tr);
             println!(
                 "Options updated: scale_sleep={ss}, hook_realtime={hr}, smooth_ramp={sr}, smart_audio_bypass={sab}, trap_rdtsc={tr}"
+            );
+        }
+        Commands::Arm => {
+            let path = arm_next_launch()?;
+            println!(
+                "Armed next launch: {} (armed: {})",
+                path.display(),
+                if is_armed() { "yes" } else { "no" }
+            );
+        }
+        Commands::Disarm => {
+            let path = armed_sentinel_path();
+            disarm()?;
+            println!(
+                "Disarmed: {} (armed: {})",
+                path.display(),
+                if is_armed() { "yes" } else { "no" }
             );
         }
         Commands::Doctor => {

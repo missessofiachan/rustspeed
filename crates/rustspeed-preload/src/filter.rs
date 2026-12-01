@@ -217,41 +217,28 @@ pub fn should_hook_process(
         .map(|a| basename_lower(a))
         .find(|base| base.ends_with(".exe"));
 
-    // If an explicit target filter is configured, require a case-insensitive substring match
+    // Fail closed: require an explicit target filter when RUSTSPEED_FORCE_HOOK is not set.
     let filter_trimmed = target_filter.trim().to_ascii_lowercase();
-    if !filter_trimmed.is_empty() {
-        let joined = args.join(" ").to_ascii_lowercase();
-        if joined.contains(&filter_trimmed) {
-            // Still protect critical Wine daemons even with a broad filter
-            if let Some(ref exe) = exe_name {
-                if is_blacklisted(exe) {
-                    return None;
-                }
-                return Some(exe.clone());
-            }
-            if WINE_LOADERS.contains(&first_base.as_str()) {
+    if filter_trimmed.is_empty() {
+        return None;
+    }
+
+    let joined = args.join(" ").to_ascii_lowercase();
+    if joined.contains(&filter_trimmed) {
+        // Still protect critical Wine daemons even with a broad filter
+        if let Some(ref exe) = exe_name {
+            if is_blacklisted(exe) {
                 return None;
             }
-            return Some(first_base);
+            return Some(exe.clone());
         }
-        return None;
-    }
-
-    // Proton / Wine mode: hook any `.exe` that isn't a blacklisted Wine/Steam helper
-    if let Some(exe) = exe_name {
-        if is_blacklisted(&exe) {
+        if WINE_LOADERS.contains(&first_base.as_str()) {
             return None;
         }
-        return Some(exe);
+        return Some(first_base);
     }
 
-    // Don't hook bare Wine loaders without a `.exe` target
-    if WINE_LOADERS.contains(&first_base.as_str()) {
-        return None;
-    }
-
-    // Native Linux game mode: any non-blacklisted native executable
-    Some(first_base)
+    None
 }
 
 #[cfg(test)]
@@ -298,26 +285,30 @@ mod tests {
     }
 
     #[test]
-    fn hooks_proton_game_exe() {
+    fn fails_closed_when_target_filter_empty() {
+        let proton_args = vec![
+            "/home/user/.steam/proton/files/bin/wine64-preloader".to_string(),
+            "Z:\\home\\user\\Games\\EldenRing\\eldenring.exe".to_string(),
+        ];
+        assert_eq!(should_hook_process(&proton_args, "", None), None);
+        assert_eq!(should_hook_process(&proton_args, "   ", None), None);
+
+        let native_args = vec![
+            "/home/user/.local/share/Steam/steamapps/common/Hollow Knight/hollow_knight.x86_64"
+                .to_string(),
+        ];
+        assert_eq!(should_hook_process(&native_args, "", None), None);
+    }
+
+    #[test]
+    fn hooks_proton_game_exe_with_target_filter() {
         let args = vec![
             "/home/user/.steam/proton/files/bin/wine64-preloader".to_string(),
             "Z:\\home\\user\\Games\\EldenRing\\eldenring.exe".to_string(),
         ];
         assert_eq!(
-            should_hook_process(&args, "", None),
+            should_hook_process(&args, "eldenring", None),
             Some("eldenring.exe".to_string())
-        );
-    }
-
-    #[test]
-    fn hooks_native_linux_game_automatically() {
-        let args = vec![
-            "/home/user/.local/share/Steam/steamapps/common/Hollow Knight/hollow_knight.x86_64"
-                .to_string(),
-        ];
-        assert_eq!(
-            should_hook_process(&args, "", None),
-            Some("hollow_knight.x86_64".to_string())
         );
     }
 
@@ -341,8 +332,9 @@ mod tests {
     #[test]
     fn respects_force_hook_for_native_tests() {
         let args = vec!["/tmp/fake_game_bench".to_string()];
+        assert_eq!(should_hook_process(&args, "", None), None);
         assert_eq!(
-            should_hook_process(&args, "", None),
+            should_hook_process(&args, "", Some("1")),
             Some("fake_game_bench".to_string())
         );
         assert_eq!(
