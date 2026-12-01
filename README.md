@@ -25,23 +25,24 @@ Whether you want **cinematic bullet-time (`0.25x`)** to dodge a boss attack, **i
 
 - **⚡ Speedhack & Bullet-Time (`0.05x` – `50.0x`)** — Instant toggle, quick presets, fine stepping, and **momentary Hold-to-Turbo / Hold-to-Slow-Mo** (defaults to `Mouse5` / `Mouse4`, rebindable to any keyboard key, mouse button, or gamepad button).
 - **🌊 Butter-Smooth 120 ms Exponential Ramping** — Analytically integrated, sampling-rate-invariant speed transitions prevent physics explosions, ragdoll glitches, and animation snaps when switching speeds mid-frame.
-- **🎧 Smart Audio, Media & GPU Thread Bypass** — Automatically detects both named (`prctl`) and unnamed (`pthread_create` + `dladdr`) PipeWire, PulseAudio, ALSA, Wine audio, FMOD/FAudio/OpenAL, GStreamer cutscene, DXVK/Vulkan, and Unreal `RTHeartBeat` threads so audio stays crisp and cutscenes don't desync.
+- **🎧 Smart Audio, Media & GPU Thread Bypass** — Automatically detects both named (`prctl` + `pthread_setname_np`) and unnamed (`pthread_create` + `dladdr`) PipeWire, PulseAudio, ALSA, JACK, Wine audio (`winmm`/`wasapi`/`dsound`/`mmcss`), FMOD/FAudio/Wwise/OpenAL/XAudio/Bink, GStreamer cutscene, DXVK/Vulkan, and Unreal `RTHeartBeat` threads so audio stays crisp and cutscenes don't desync.
 - **🍷 Deep Steam Proton & Wine Compatibility (64-bit & 32-bit)**
-  - **Wait-Free SeqLock Shared Memory** in `/dev/shm` with container/Flatpak PID-namespace + heartbeat liveness tracking.
-  - **In-Process `KUSER_SHARED_DATA` (`0x7ffe0000`) Virtualization** — Keeps `GetTickCount`, `GetTickCount64`, and `timeGetTime` locked in sync with `QueryPerformanceCounter` without modifying game binaries.
+  - **Wait-Free SeqLock Shared Memory** in `/dev/shm` with container/Flatpak PID-namespace + heartbeat liveness tracking, plus automatic `PRESSURE_VESSEL_FILESYSTEMS_RO`/`_RW` export in `rustspeed-launch`.
+  - **In-Process `KUSER_SHARED_DATA` (`0x7ffe0000`) Virtualization** — Keeps `GetTickCount`, `GetTickCount64`, and `timeGetTime` in sync with `CLOCK_MONOTONIC`, and clears `QpcBypassEnabled` (`0x3c6`) so modern Proton's `QueryPerformanceCounter` (UE4/UE5 games) routes cleanly through hooked `clock_gettime` without needing `RDTSC` trapping.
+  - **Unified Monotonic Clock Coherence** — `CLOCK_MONOTONIC`, `CLOCK_MONOTONIC_RAW`, `CLOCK_MONOTONIC_COARSE`, and `CLOCK_BOOTTIME` share a consistent virtual timeline even when queried lazily mid-session.
   - **Proton `NTSYNC` (`ioctl`) & `fsync` (`SYS_futex_waitv` / `SYS_futex`)** — Translates virtual-clock deadlines so timed waits never stall when virtual time drifts ahead of real time.
   - **Full 32-bit `_TIME_BITS=64` Support** (`__clock_gettime64`, `__ioctl_time64`, `__nanosleep64`, `__timerfd_settime64`, etc.) for classic 32-bit Proton and native Linux titles.
-  - **Opt-In Hardware `RDTSC` / `RDTSCP` Trapping** — Seamless hardware-anchored `SIGSEGV` (`SA_ONSTACK`) emulation for rare raw-TSC engines.
-  - **Optional Windows PE Hook DLLs (`rustspeed_wine.dll` / `rustspeed_wine32.dll`)** — Cross-compiled MinGW PE64/PE32 DLLs with wait-free SeqLock IAT hooks and dynamic `LoadLibrary` patching.
+  - **Opt-In Hardware `RDTSC` / `RDTSCP` Trapping** — Seamless hardware-anchored `SIGSEGV` (`SA_ONSTACK`) emulation with CPUID leaf `0x15` calibration and `fork()` reset for rare raw-TSC engines.
+  - **Optional Windows PE Hook DLLs (`rustspeed_wine.dll` / `rustspeed_wine32.dll`)** — Cross-compiled MinGW PE64/PE32 DLLs with wait-free SeqLock IAT hooks, dynamic `LoadLibrary` patching, audio-DLL exclusions, and automatic double-scaling guard when `librustspeed_preload.so` is active.
 - **🛡️ Fail-Closed Single-Player Safety & Isolation**
   - **Fail-Closed Target Filtering** — Both `rustspeed-preload` and `rustspeed-wine-dll` stay completely bypassed (`STATE_BYPASS`) unless an explicit `--target <exe>` (`RUSTSPEED_TARGET`) or SHM target filter matches the game process (or `--force` / `RUSTSPEED_FORCE_HOOK` is explicitly set).
   - **Automatic Anti-Cheat Guard** — `rustspeed-launch` scans launch arguments, the game directory (recursively up to depth 3, skipping symlinks), and the parent directory for common anti-cheat markers (`EasyAntiCheat`, `EasyAntiCheat_EOS`, `BattlEye`, `BEService`, `BEDaisy`, `EAAntiCheat`, `GameGuard`, `nProtect`, `XignCode`, `DenuvoAntiCheat`, `PunkBuster`, `AntiCheatExpert`, `ACE-Guard`, `SGuard`, etc.) and launches cleanly without injecting if any are detected.
   - **One-Shot `--armed-only` Mode** — Arm a single upcoming game launch from the GUI (**Arm Next Launch**) or CLI (`rustspeed-cli arm`); `rustspeed-launch --armed-only` consumes the sentinel (`$XDG_RUNTIME_DIR/rustspeed.armed`) immediately and launches cleanly without injection whenever disarmed.
 - **🖥️ Sleek `egui` Control Panel + Headless `evdev` Daemon**
   - Live ramped vs. target speed **sparkline graph**, calls/sec rate, virtual clock drift, per-process `Unhook`/`Rehook`, live **`ARMED` / `DISARMED`** status badge + **Arm Next Launch** toggle, and automatic **per-game saved profiles**.
-  - Event-driven `poll()` + `inotify` **hotplug global hotkeys** that work natively on **Wayland**, fullscreen **Gamescope**, and **X11**.
+  - Event-driven `poll()` + `inotify` **hotplug global hotkeys** (with `uaccess` ACL rescan & disconnect hold-release safety) that work natively on **Wayland**, fullscreen **Gamescope**, and **X11**.
   - Automatic **dual-controller guard** so `rustspeed-cli daemon` yields hotkeys while `rustspeed-gui` is open and resumes when you close it.
-  - Machine-readable `rustspeed-cli status --json` (including armed state) for **Waybar / Polybar / EWW / MangoHud** status bars.
+  - Built-in **`rustspeed-cli doctor`** self-check, active clock-source telemetry (`clocks=[mono,mono_raw,kuser,rdtsc,wait,real]`), and machine-readable `rustspeed-cli status --json` (including armed state) for **Waybar / Polybar / EWW / MangoHud** status bars.
 
 ---
 
@@ -105,8 +106,9 @@ All bindings are customizable in the GUI (keyboard keys, mouse side buttons, and
 ## 🛠️ CLI, Headless Daemon & Waybar Integration
 
 ```bash
-# Status & live terminal dashboard
-./target/release/rustspeed-cli status          # Shows active speed, armed state, and hooked games
+# Diagnostics, status & live terminal dashboard
+./target/release/rustspeed-cli doctor          # Self-check preload libs, SHM & /dev/input permissions
+./target/release/rustspeed-cli status          # Shows active speed, armed state, hooked games & clock sources
 ./target/release/rustspeed-cli status --json   # JSON telemetry for Waybar / Polybar / scripts
 ./target/release/rustspeed-cli watch           # Live calls/sec, ramped speed, drift & bypassed threads
 
@@ -137,9 +139,9 @@ All bindings are customizable in the GUI (keyboard keys, mouse side buttons, and
 | Crate | Purpose |
 | :--- | :--- |
 | `rustspeed-core` | Wait-free SeqLock `SharedSpeedState`, analytical exponential ramp math, container-safe SHM slot liveness, shared one-shot armed sentinel helpers, `evdev` hotplug hotkey listener, atomic JSON config, and shared `ControllerEngine`. |
-| `rustspeed-preload` | 64-bit & 32-bit Linux `LD_PRELOAD` shared libraries with fail-closed target filtering, hooking clocks, sleeps, `timerfd`, `poll`/`epoll`/`select`, Proton `NTSYNC` & `fsync` (`futex_waitv`), `dlvsym`, `syscall()`, `KUSER_SHARED_DATA`, `dladdr` audio bypass, and opt-in `RDTSC` trapping. |
-| `rustspeed-wine-dll` | Optional cross-compiled 64-bit & 32-bit Windows PE IAT hook DLLs (`QueryPerformanceCounter`, `GetTickCount*`, `timeGetTime`, `Sleep`, `LoadLibrary*`) with fail-closed `RUSTSPEED_TARGET` matching in `DllMain`. |
-| `rustspeed-cli` | `rustspeed-launch` Steam/native wrapper (`--armed-only`, recursive anti-cheat guard, `--target`) and `rustspeed-cli` terminal controller (`arm`/`disarm`, JSON status reporter, profile manager, headless daemon). |
+| `rustspeed-preload` | 64-bit & 32-bit Linux `LD_PRELOAD` shared libraries with fail-closed target filtering, hooking clocks, sleeps, `timerfd`, `poll`/`epoll`/`select`, Proton `NTSYNC` & `fsync` (`futex_waitv`), `dlvsym`, `syscall()`, `KUSER_SHARED_DATA` (with `QpcBypassEnabled` clearing), `pthread_setname_np`/`dladdr` audio bypass, and opt-in `RDTSC` trapping. |
+| `rustspeed-wine-dll` | Optional cross-compiled 64-bit & 32-bit Windows PE IAT hook DLLs (`QueryPerformanceCounter`, `GetTickCount*`, `timeGetTime`, `Sleep`, `LoadLibrary*`) with fail-closed `RUSTSPEED_TARGET` matching in `DllMain`, audio-DLL exclusions, and `preload_active` double-scaling guard. |
+| `rustspeed-cli` | `rustspeed-launch` Steam/native wrapper (`--armed-only`, recursive anti-cheat guard, auto `PRESSURE_VESSEL_FILESYSTEMS_RO`/`_RW`, `--target`) and `rustspeed-cli` terminal controller (`doctor`, `arm`/`disarm`, `status`, JSON telemetry, profile manager, headless daemon). |
 | `rustspeed-gui` | Lightweight `egui` dark-slate control panel with live speed sparkline, multi-process telemetry, `ARMED`/`DISARMED` badge + **Arm Next Launch** toggle, Steam launch-options builder (`--armed-only`, Gamescope, MangoHud), and hotkey rebinder. |
 
 ---
