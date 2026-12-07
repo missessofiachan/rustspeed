@@ -35,7 +35,7 @@ Whether you want **cinematic bullet-time (`0.25x`)** to dodge a boss attack, **i
   - **Opt-In Hardware `RDTSC` / `RDTSCP` Trapping** — Seamless hardware-anchored `SIGSEGV` (`SA_ONSTACK`) emulation with CPUID leaf `0x15` calibration and `fork()` reset for rare raw-TSC engines.
   - **Optional Windows PE Hook DLLs (`rustspeed_wine.dll` / `rustspeed_wine32.dll`)** — Cross-compiled MinGW PE64/PE32 DLLs with wait-free SeqLock IAT hooks, dynamic `LoadLibrary` patching, audio-DLL exclusions, and automatic double-scaling guard when `librustspeed_preload.so` is active.
 - **🛡️ Fail-Closed Single-Player Safety & Isolation**
-  - **Smart Target Filtering & Proton Auto-Detect** — When no target filter is set, `rustspeed-preload` automatically hooks non-blacklisted Proton/Wine `.exe` and Wine child processes (including games that overwrite `argv[0]`) while failing closed (`STATE_BYPASS`) for native Linux binaries unless `--target` (`RUSTSPEED_TARGET`), SHM target filter, or `--force` (`RUSTSPEED_FORCE_HOOK`) is set. Explicit target filters match process command lines, Steam AppIDs (`1042800`, `app1042800`, `steam_app_1042800`), and `STEAM_COMPAT_INSTALL_PATH`. `rustspeed-wine-dll` remains fail-closed unless `RUSTSPEED_TARGET` matches.
+  - **Smart Target Filtering & Proton Auto-Detect** — When no target filter is set, `rustspeed-preload` automatically hooks non-blacklisted Proton/Wine `.exe` and Wine child processes (including games that overwrite `argv[0]`) while failing closed (`STATE_BYPASS`) for native Linux binaries unless `--target` (`RUSTSPEED_TARGET`), SHM target filter, or `--force` (`RUSTSPEED_FORCE_HOOK`) is set. Substring filters match process command lines, Steam AppIDs (`1042800`, `app1042800`, `steam_app_1042800`), and `STEAM_COMPAT_INSTALL_PATH`; `--target-exe` instead matches the exact executable basename. Common Battle.net, EA, Ubisoft, Epic, GOG and Rockstar clients are excluded. `rustspeed-wine-dll` remains fail-closed unless `RUSTSPEED_TARGET` matches.
   - **Automatic Anti-Cheat Guard** — `rustspeed-launch` scans launch arguments, the game directory (recursively up to depth 3, skipping symlinks), and the parent directory for common anti-cheat markers (`EasyAntiCheat`, `EasyAntiCheat_EOS`, `BattlEye`, `BEService`, `BEDaisy`, `EAAntiCheat`, `GameGuard`, `nProtect`, `XignCode`, `DenuvoAntiCheat`, `PunkBuster`, `AntiCheatExpert`, `ACE-Guard`, `SGuard`, etc.) and launches cleanly without injecting if any are detected.
   - **One-Shot `--armed-only` Mode** — Arm a single upcoming game launch from the GUI (**Arm Next Launch**) or CLI (`rustspeed-cli arm`); `rustspeed-launch --armed-only` consumes the sentinel (`$XDG_RUNTIME_DIR/rustspeed.armed`) immediately and launches cleanly without injection whenever disarmed.
 - **🖥️ Sleek `egui` Control Panel + Headless `evdev` Daemon**
@@ -54,8 +54,14 @@ Whether you want **cinematic bullet-time (`0.25x`)** to dodge a boss attack, **i
 ```bash
 git clone <your-repo-url> rustspeed
 cd rustspeed
-./scripts/build-all.sh
+./build-and-install.sh
 ```
+
+The interactive builder installs to `~/.local/bin` and `~/.local/lib` by default.
+Use `./build-and-install.sh --full` for non-interactive build and install,
+`--no-install` to build only, `--test` to run workspace tests, or
+`--dest /path/to/prefix` to change the installation prefix. The release builder
+uses `scripts/build-all.sh` for the cross-builds below.
 
 > **32-bit Games & Optional Windows PE DLLs**:
 > - For 32-bit (`i686`) games: `rustup target add i686-unknown-linux-gnu` (plus 32-bit glibc multilib on host, or a Fedora `distrobox` container — `build-all.sh` automatically delegates linking to `distrobox` on immutable Fedora/Bazzite/Silverblue hosts!).
@@ -90,6 +96,39 @@ sudo usermod -aG input $USER
 
 ---
 
+## Battle.net and other game launchers
+
+For stricter isolation, start the store client normally and create a **separate game entry**
+in Faugus using the same Wine prefix and runner. Set its executable to the actual game
+executable, not the store client or a bootstrap launcher. Add the following as a single
+entry under that game's **Launch Arguments**, replacing the paths and executable name:
+
+```text
+/path/to/rustspeed/target/release/rustspeed-launch --target-exe "Game-Win64-Shipping.exe" --game-dir "/path/to/game"
+```
+
+Faugus appends its UMU command and game executable; do not add `%command%`. Start the
+store client separately, then launch this game entry. The game may require store
+authentication or reject direct launches; this has not been verified for The Outer Worlds 2.
+Find the actual executable name in the game installation or process list. If the game
+changes its command line before the preload initializes, exact matching can fail closed.
+With Flatpak Faugus, the wrapper, libraries, game directory, and shared memory must be
+accessible inside its sandbox and UMU container.
+
+This keeps an independently launched store client out of the wrapped launch tree, but
+does not inject into a game started using the client's Play button. Wrapping the client
+instead loads the library into it even when its hooks are bypassed. The client blacklist
+is a safeguard, not an exhaustive list or a guarantee against library loading.
+
+`--target-exe` matches a case-insensitive basename, ignores the global substring filter
+and force-hook environment variable, and cannot be combined with `--target`, `--force`, or
+`--wine-dll`. `--game-dir` cannot be combined with `--force`; it checks that directory
+recursively to depth 3 and refuses to launch if a marker is found or the directory cannot be
+read. Marker scanning is only a heuristic, not proof that a game is safe or offline. Do not
+bypass anti-cheat checks.
+
+---
+
 ## ⌨️ Default Hotkeys
 
 All bindings are customizable in the GUI (keyboard keys, mouse side buttons, and gamepad buttons supported; Numpad shortcuts can be toggled off for Numpad-heavy games):
@@ -112,6 +151,8 @@ All bindings are customizable in the GUI (keyboard keys, mouse side buttons, and
 ```bash
 # Diagnostics, status & live terminal dashboard
 ./target/release/rustspeed-cli doctor          # Self-check preload libs, SHM & /dev/input permissions
+./target/release/rustspeed-cli doctor --flatpak-app io.github.Faugus.faugus-launcher
+                                                # Check launcher, libraries & shared memory inside Faugus
 ./target/release/rustspeed-cli status          # Shows active speed, armed state, hooked games & clock sources
 ./target/release/rustspeed-cli status --json   # JSON telemetry for Waybar / Polybar / scripts
 ./target/release/rustspeed-cli watch           # Live calls/sec, ramped speed, drift & bypassed threads

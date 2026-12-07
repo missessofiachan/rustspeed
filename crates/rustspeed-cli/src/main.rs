@@ -14,6 +14,8 @@ use rustspeed_core::{
 };
 use serde::Serialize;
 
+mod flatpak;
+
 static RUNNING: AtomicBool = AtomicBool::new(true);
 
 extern "C" fn handle_sigint(_sig: libc::c_int) {
@@ -113,7 +115,11 @@ enum Commands {
     /// Remove the one-shot armed sentinel
     Disarm,
     /// Run a self-check of preload libraries, shared memory, and global hotkey permissions
-    Doctor,
+    Doctor {
+        /// Probe file and shared-memory access inside an installed Flatpak application
+        #[arg(long)]
+        flatpak_app: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -650,8 +656,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if is_armed() { "yes" } else { "no" }
             );
         }
-        Commands::Doctor => {
-            run_doctor(&shm);
+        Commands::Doctor { flatpak_app } => {
+            run_doctor(&shm, flatpak_app.as_deref())?;
         }
         Commands::Profile { .. } => unreachable!(),
     }
@@ -659,7 +665,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn run_doctor(shm: &ShmHandle) {
+fn run_doctor(shm: &ShmHandle, flatpak_app: Option<&str>) -> io::Result<()> {
     use std::path::PathBuf;
     println!("rustspeed doctor");
     println!("================");
@@ -683,33 +689,45 @@ fn run_doctor(shm: &ShmHandle) {
             .find(|p| p.exists())
     };
 
-    match find_first(
-        &[
-            "librustspeed_preload.so",
-            "../lib/librustspeed_preload.so",
-            "../lib64/librustspeed_preload.so",
-        ],
-        &[
-            "/usr/local/lib/librustspeed_preload.so",
-            "/usr/lib64/librustspeed_preload.so",
-            "/usr/lib/librustspeed_preload.so",
-        ],
-    ) {
+    let preload = std::env::var_os("RUSTSPEED_PRELOAD_SO")
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .or_else(|| {
+            find_first(
+                &[
+                    "librustspeed_preload.so",
+                    "../lib/librustspeed_preload.so",
+                    "../lib64/librustspeed_preload.so",
+                ],
+                &[
+                    "/usr/local/lib/librustspeed_preload.so",
+                    "/usr/lib64/librustspeed_preload.so",
+                    "/usr/lib/librustspeed_preload.so",
+                ],
+            )
+        });
+    match &preload {
         Some(p) => println!("  [OK] 64-bit preload : {}", p.display()),
         None => println!("  [!!] 64-bit preload : NOT FOUND (run `cargo build --release`)"),
     }
 
-    match find_first(
-        &[
-            "librustspeed_preload_32.so",
-            "../lib32/librustspeed_preload.so",
-            "../lib/librustspeed_preload_32.so",
-        ],
-        &[
-            "/usr/local/lib32/librustspeed_preload.so",
-            "/usr/lib32/librustspeed_preload.so",
-        ],
-    ) {
+    let preload_32 = std::env::var_os("RUSTSPEED_PRELOAD_SO_32")
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .or_else(|| {
+            find_first(
+                &[
+                    "librustspeed_preload_32.so",
+                    "../lib32/librustspeed_preload.so",
+                    "../lib/librustspeed_preload_32.so",
+                ],
+                &[
+                    "/usr/local/lib32/librustspeed_preload.so",
+                    "/usr/lib32/librustspeed_preload.so",
+                ],
+            )
+        });
+    match &preload_32 {
         Some(p) => println!("  [OK] 32-bit preload : {}", p.display()),
         None => println!(
             "  [--] 32-bit preload : not found (run `./scripts/build-all.sh` for 32-bit games)"
@@ -749,4 +767,21 @@ fn run_doctor(shm: &ShmHandle) {
     } else {
         println!("  [!!] Input hotkeys  : no readable /dev/input/event* devices (run `sudo usermod -aG input $USER` and re-login)");
     }
+    if let Some(app) = flatpak_app {
+        let launcher = exe_dir
+            .as_ref()
+            .map(|dir| dir.join("rustspeed-launch"))
+            .filter(|path| path.is_file())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "rustspeed-launch not found next to rustspeed-cli",
+                )
+            })?;
+        let preload = preload.as_ref().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "64-bit preload library not found")
+        })?;
+        flatpak::diagnose(app, &launcher, preload, preload_32.as_deref(), shm.path())?;
+    }
+    Ok(())
 }

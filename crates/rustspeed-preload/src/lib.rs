@@ -123,6 +123,12 @@ pub(crate) fn init_preload() {
     let args = filter::read_self_cmdline();
     let force_hook = std::env::var("RUSTSPEED_FORCE_HOOK").ok();
     let env_target = std::env::var("RUSTSPEED_TARGET").unwrap_or_default();
+    let exact_exe = std::env::var_os("RUSTSPEED_TARGET_EXE").map(|value| {
+        value.into_string().unwrap_or_else(|_| {
+            debug_log("RUSTSPEED_TARGET_EXE is not valid UTF-8; bypassing");
+            String::new()
+        })
+    });
 
     let Ok(handle) = ShmHandle::open_or_create(None) else {
         debug_log("failed to open shared memory; bypassing");
@@ -138,7 +144,13 @@ pub(crate) fn init_preload() {
 
     let env = filter::ProcessEnv::from_current_env();
 
-    match filter::should_hook_process_with_env(&args, &target_filter, force_hook.as_deref(), &env) {
+    match filter::should_hook_process_with_env(
+        &args,
+        &target_filter,
+        exact_exe.as_deref(),
+        force_hook.as_deref(),
+        &env,
+    ) {
         Some(display_name) => {
             let pid = std::process::id();
             let Some(slot_idx) = handle.register_process(pid, &display_name) else {

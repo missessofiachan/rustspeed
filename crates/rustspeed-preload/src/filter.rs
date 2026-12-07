@@ -129,6 +129,26 @@ const BLACKLIST_BASENAMES: &[&str] = &[
     "steam.exe",
     "steamwebhelper.exe",
     "steamerrorreporter.exe",
+    "battle.net.exe",
+    "battle.net launcher.exe",
+    "battle.net helper.exe",
+    "agent.exe",
+    "eadesktop.exe",
+    "ealauncher.exe",
+    "eabackgroundservice.exe",
+    "easteamproxy.exe",
+    "origin.exe",
+    "originwebhelperservice.exe",
+    "ubisoftconnect.exe",
+    "upc.exe",
+    "ubisoftgamelauncher.exe",
+    "ubisoftgamelauncher64.exe",
+    "epicgameslauncher.exe",
+    "epicwebhelper.exe",
+    "galaxyclient.exe",
+    "galaxyclientservice.exe",
+    "rockstargameslauncher.exe",
+    "rockstarservice.exe",
     "crashhandler.exe",
     "crashreporter.exe",
     "bugsplatmonitor.exe",
@@ -248,13 +268,20 @@ pub fn should_hook_process(
     target_filter: &str,
     force_hook: Option<&str>,
 ) -> Option<String> {
-    should_hook_process_with_env(args, target_filter, force_hook, &ProcessEnv::default())
+    should_hook_process_with_env(
+        args,
+        target_filter,
+        None,
+        force_hook,
+        &ProcessEnv::default(),
+    )
 }
 
 /// Decide whether the current process should be hooked using explicit environment hints.
 pub fn should_hook_process_with_env(
     args: &[String],
     target_filter: &str,
+    exact_exe: Option<&str>,
     force_hook: Option<&str>,
     env: &ProcessEnv,
 ) -> Option<String> {
@@ -263,6 +290,22 @@ pub fn should_hook_process_with_env(
     }
 
     let first_base = basename_lower(&args[0]);
+
+    if let Some(target) = exact_exe {
+        let target = target.trim().to_ascii_lowercase();
+        if target.is_empty() || target.contains(['/', '\\']) || is_blacklisted(&first_base) {
+            return None;
+        }
+        let executable = if WINE_LOADERS.contains(&first_base.as_str()) {
+            args.iter()
+                .skip(1)
+                .map(|arg| basename_lower(arg))
+                .find(|base| base.ends_with(".exe"))
+        } else {
+            Some(first_base)
+        };
+        return executable.filter(|base| !is_blacklisted(base) && *base == target);
+    }
 
     // Explicit test/native override
     if let Some(force) = force_hook {
@@ -374,6 +417,35 @@ mod tests {
     }
 
     #[test]
+    fn skips_store_clients_and_helpers() {
+        for name in [
+            "Battle.net.exe",
+            "Battle.net Launcher.exe",
+            "Agent.exe",
+            "EADesktop.exe",
+            "EALauncher.exe",
+            "Origin.exe",
+            "UbisoftConnect.exe",
+            "upc.exe",
+            "EpicGamesLauncher.exe",
+            "EpicWebHelper.exe",
+            "GalaxyClient.exe",
+            "RockstarGamesLauncher.exe",
+        ] {
+            assert_eq!(
+                should_hook_process(&[name.into()], "", None),
+                None,
+                "{name}"
+            );
+            assert_eq!(
+                should_hook_process(&["wine64-preloader".into(), name.into()], "exe", None),
+                None,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn auto_detects_proton_and_wine_games_when_target_filter_empty() {
         let proton_args = vec![
             "/home/user/.steam/proton/files/bin/wine64-preloader".to_string(),
@@ -395,7 +467,7 @@ mod tests {
         };
         let renamed_args = vec!["game=prophecy".to_string(), "offline=1".to_string()];
         assert_eq!(
-            should_hook_process_with_env(&renamed_args, "", None, &wine_env),
+            should_hook_process_with_env(&renamed_args, "", None, None, &wine_env),
             Some("game=prophecy".to_string())
         );
 
@@ -420,29 +492,35 @@ mod tests {
         let args = vec!["game=prophecy".to_string(), "offline=1".to_string()];
 
         assert_eq!(
-            should_hook_process_with_env(&args, "app1042800", None, &env),
+            should_hook_process_with_env(&args, "app1042800", None, None, &env),
             Some("game=prophecy".to_string())
         );
         assert_eq!(
-            should_hook_process_with_env(&args, "1042800", None, &env),
+            should_hook_process_with_env(&args, "1042800", None, None, &env),
             Some("game=prophecy".to_string())
         );
         assert_eq!(
-            should_hook_process_with_env(&args, "steam_app_1042800", None, &env),
+            should_hook_process_with_env(&args, "steam_app_1042800", None, None, &env),
             Some("game=prophecy".to_string())
         );
         assert_eq!(
-            should_hook_process_with_env(&args, "inquisitor", None, &env),
+            should_hook_process_with_env(&args, "inquisitor", None, None, &env),
             Some("game=prophecy".to_string())
         );
         assert_eq!(
-            should_hook_process_with_env(&args, "app999999", None, &env),
+            should_hook_process_with_env(&args, "app999999", None, None, &env),
             None
         );
 
         // Blacklisted Wine helpers are still never hooked even with a matching AppID
         assert_eq!(
-            should_hook_process_with_env(&["C:\\windows\\system32\\winedevice.exe".into()], "app1042800", None, &env),
+            should_hook_process_with_env(
+                &["C:\\windows\\system32\\winedevice.exe".into()],
+                "app1042800",
+                None,
+                None,
+                &env
+            ),
             None
         );
     }
@@ -492,5 +570,54 @@ mod tests {
             should_hook_process(&["/bin/sh".into()], "", Some("all")),
             Some("sh".to_string())
         );
+    }
+
+    #[test]
+    fn exact_target_matches_only_the_executable_not_arguments_or_environment() {
+        let env = ProcessEnv {
+            is_wine_child: true,
+            steam_app_id: Some("game.exe".into()),
+            steam_install_path: Some("/games/game.exe".into()),
+        };
+        let decide = |args: &[&str], target: &str, force: Option<&str>| {
+            should_hook_process_with_env(
+                &args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>(),
+                "",
+                Some(target),
+                force,
+                &env,
+            )
+        };
+        assert_eq!(
+            decide(&["C:\\Games\\GAME.EXE"], "game.exe", None),
+            Some("game.exe".into())
+        );
+        assert_eq!(
+            decide(
+                &["wine64-preloader", "Z:\\Games\\Game.exe"],
+                "game.exe",
+                None
+            ),
+            Some("game.exe".into())
+        );
+        assert_eq!(
+            decide(&["other.exe", "game.exe"], "game.exe", Some("all")),
+            None
+        );
+        assert_eq!(
+            decide(
+                &["wine64-preloader", "other.exe", "game.exe"],
+                "game.exe",
+                None
+            ),
+            None
+        );
+        assert_eq!(decide(&["game.exe"], "", Some("all")), None);
+        assert_eq!(decide(&["game.exe"], "/games/game.exe", None), None);
+        assert_eq!(
+            decide(&["Battle.net.exe", "game.exe"], "game.exe", None),
+            None
+        );
+        assert_eq!(decide(&["agent.exe"], "agent.exe", Some("all")), None);
     }
 }

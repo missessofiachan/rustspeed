@@ -19,6 +19,32 @@ use rustspeed_core::{
 
 const SPARKLINE_CAPACITY: usize = 80;
 
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_quote;
+    use std::process::Command;
+
+    #[test]
+    fn shell_quote_preserves_paths_and_metacharacters_as_one_argument() {
+        for value in [
+            "/path with spaces/rustspeed-launch",
+            "game 'name' \"$(printf unexpected)\"; $HOME \\ end",
+            "",
+        ] {
+            let output = Command::new("sh")
+                .args(["-c", &format!("printf %s {}", shell_quote(value))])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, value.as_bytes());
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PreloadHealth {
     has_64bit: bool,
@@ -190,13 +216,13 @@ impl RustSpeedApp {
         if self.wrap_mangohud {
             parts.push("mangohud".to_string());
         }
-        parts.push(self.base_launch_bin.clone());
+        parts.push(shell_quote(&self.base_launch_bin));
         if self.wrap_armed_only {
             parts.push("--armed-only".to_string());
         }
         let trimmed = target_filter.trim();
         if !trimmed.is_empty() {
-            parts.push(format!("--target \"{trimmed}\""));
+            parts.push(format!("--target {}", shell_quote(trimmed)));
         }
         parts.push("%command%".to_string());
         parts.join(" ")

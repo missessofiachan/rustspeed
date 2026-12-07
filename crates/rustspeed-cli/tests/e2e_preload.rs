@@ -24,6 +24,53 @@ fn locate_preload_so() -> (PathBuf, PathBuf) {
 }
 
 #[test]
+fn e2e_launch_exact_target_and_game_directory_guard() {
+    if env::var_os("RUSTSPEED_E2E_EXACT_CHILD").is_some() {
+        return;
+    }
+
+    let (test_exe, preload_so) = locate_preload_so();
+    let basename = test_exe.file_name().unwrap().to_str().unwrap();
+    let root = env::temp_dir().join(format!("rustspeed_exact_e2e_{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("create test directory");
+    let run = |target: &str| {
+        Command::new(env!("CARGO_BIN_EXE_rustspeed-launch"))
+            .args(["--target-exe", target, "--game-dir"])
+            .arg(&root)
+            .arg(&test_exe)
+            .args([
+                "--exact",
+                "e2e_launch_exact_target_and_game_directory_guard",
+            ])
+            .env("RUSTSPEED_PRELOAD_SO", &preload_so)
+            .env("RUSTSPEED_E2E_EXACT_CHILD", "1")
+            .env("RUSTSPEED_LOG", "1")
+            .env("RUSTSPEED_FORCE_HOOK", "all")
+            .env_remove("LD_PRELOAD")
+            .current_dir(&root)
+            .output()
+            .expect("run launcher")
+    };
+
+    let matched = run(basename);
+    assert!(matched.status.success(), "{:?}", matched);
+    assert!(String::from_utf8_lossy(&matched.stderr).contains("HOOKED target process"));
+    let unmatched = run("not-the-game.exe");
+    assert!(unmatched.status.success(), "{:?}", unmatched);
+    assert!(String::from_utf8_lossy(&unmatched.stderr).contains("bypassed non-target process"));
+
+    std::fs::write(root.join("EasyAntiCheat.dll"), b"").unwrap();
+    let guarded = run(basename);
+    assert!(!guarded.status.success(), "{:?}", guarded);
+    let stderr = String::from_utf8_lossy(&guarded.stderr);
+    assert!(stderr.contains("Anti-cheat marker"), "{stderr}");
+    assert!(!stderr.contains("HOOKED target process"), "{stderr}");
+
+    std::fs::remove_file(root.join("EasyAntiCheat.dll")).unwrap();
+    std::fs::remove_dir(&root).unwrap();
+}
+
+#[test]
 fn e2e_ld_preload_speed_scaling_and_monotonicity() {
     if env::var("RUSTSPEED_E2E_CHILD").is_ok() {
         run_child_probe();

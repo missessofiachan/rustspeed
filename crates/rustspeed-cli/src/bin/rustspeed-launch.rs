@@ -86,6 +86,27 @@ fn check_dir_for_anticheat(dir: &Path, max_depth: usize) -> Option<&'static str>
     None
 }
 
+fn check_game_dir_for_anticheat(
+    dir: &Path,
+    max_depth: usize,
+) -> std::io::Result<Option<&'static str>> {
+    if let Some(marker) = match_anticheat_str(&dir.to_string_lossy()) {
+        return Ok(Some(marker));
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if let Some(marker) = match_anticheat_str(&entry.file_name().to_string_lossy()) {
+            return Ok(Some(marker));
+        }
+        if max_depth > 0 && entry.file_type()?.is_dir() {
+            if let Some(marker) = check_game_dir_for_anticheat(&entry.path(), max_depth - 1)? {
+                return Ok(Some(marker));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn exec_clean(program: &str, rest: &[String]) -> ExitCode {
     let mut cmd = Command::new(program);
     cmd.args(rest);
@@ -105,6 +126,8 @@ fn print_help() {
     println!();
     println!("OPTIONS:");
     println!("  --target <substring>   Only hook processes matching <substring> (e.g. dow2.exe)");
+    println!("  --target-exe <name>    Only hook the exact executable basename (case-insensitive)");
+    println!("  --game-dir <path>      Also check this game directory for anti-cheat markers");
     println!(
         "  --armed-only           Only inject if one-shot armed sentinel exists (consumes it)"
     );
@@ -198,6 +221,8 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1).peekable();
 
     let mut target_override: Option<String> = None;
+    let mut exact_exe: Option<String> = None;
+    let mut game_dir: Option<PathBuf> = None;
     let mut armed_only = false;
     let mut force_hook = false;
     let mut enable_wine_dll = false;
@@ -212,6 +237,28 @@ fn main() -> ExitCode {
         } else if arg == "--target" {
             args.next();
             target_override = args.next();
+        } else if arg == "--target-exe" {
+            args.next();
+            exact_exe = args.next();
+            if exact_exe.as_deref().is_none_or(|name| {
+                name.trim().is_empty()
+                    || name.trim() != name
+                    || name.starts_with('-')
+                    || name.contains(['/', '\\'])
+            }) {
+                eprintln!("[rustspeed-launch] --target-exe requires an executable basename.");
+                return ExitCode::from(2);
+            }
+        } else if arg == "--game-dir" {
+            args.next();
+            let Some(path) = args
+                .next()
+                .filter(|path| !path.is_empty() && !path.starts_with('-'))
+            else {
+                eprintln!("[rustspeed-launch] --game-dir requires a directory path.");
+                return ExitCode::from(2);
+            };
+            game_dir = Some(PathBuf::from(path));
         } else if arg == "--armed-only" {
             args.next();
             armed_only = true;
@@ -238,8 +285,33 @@ fn main() -> ExitCode {
     };
     let rest: Vec<String> = args.collect();
 
+    if exact_exe.is_some() && (target_override.is_some() || force_hook || enable_wine_dll) {
+        eprintln!("[rustspeed-launch] --target-exe cannot be combined with --target, --force, or --wine-dll.");
+        return ExitCode::from(2);
+    }
+    if game_dir.is_some() && force_hook {
+        eprintln!("[rustspeed-launch] --game-dir cannot be combined with --force.");
+        return ExitCode::from(2);
+    }
+
     // Fail-closed anti-cheat check (unless --force is explicitly passed)
     if !force_hook {
+        if let Some(dir) = &game_dir {
+            match check_game_dir_for_anticheat(dir, 3) {
+                Ok(Some(marker)) => {
+                    eprintln!("[rustspeed-launch] Anti-cheat marker `{marker}` detected in game directory; refusing to launch.");
+                    return ExitCode::from(1);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!(
+                        "[rustspeed-launch] Cannot check game directory {}: {e}",
+                        dir.display()
+                    );
+                    return ExitCode::from(1);
+                }
+            }
+        }
         let mut all_args = Vec::with_capacity(1 + rest.len());
         all_args.push(program.clone());
         all_args.extend(rest.iter().cloned());
@@ -382,7 +454,13 @@ fn main() -> ExitCode {
     // quantum (1024/2048) exceeds the WASAPI ring buffer and causes rhythmic audio popping!
 
     if let Some(target) = target_override {
-        cmd.env("RUSTSPEED_TARGET", target);
+        cmd.env("RUSTSPEED_TARGET", target)
+            .env_remove("RUSTSPEED_TARGET_EXE");
+    }
+    if let Some(exe) = exact_exe {
+        cmd.env("RUSTSPEED_TARGET_EXE", exe)
+            .env_remove("RUSTSPEED_FORCE_HOOK")
+            .env_remove("RUSTSPEED_TARGET");
     }
     if force_hook {
         cmd.env("RUSTSPEED_FORCE_HOOK", "1");
@@ -538,5 +616,19 @@ mod tests {
         assert_eq!(detect_anticheat_marker(&args, &[(root.clone(), 3)]), None);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn game_directory_check_detects_nested_markers_and_reports_missing_directory() {
+        let root = unique_temp_dir("game_dir");
+        let nested = root.join("Binaries").join("Win64");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("EasyAntiCheat.dll"), b"").unwrap();
+        assert_eq!(
+            check_game_dir_for_anticheat(&root, 3).unwrap(),
+            Some("EasyAntiCheat")
+        );
+        assert!(check_game_dir_for_anticheat(&root.join("missing"), 3).is_err());
+        fs::remove_dir_all(&root).unwrap();
     }
 }
