@@ -63,6 +63,13 @@ Use `./build-and-install.sh --full` for non-interactive build and install,
 `--dest /path/to/prefix` to change the installation prefix. The release builder
 uses `scripts/build-all.sh` for the cross-builds below.
 
+The builder uses `sccache` automatically where available (`--no-sccache` disables it).
+Additional options include `--quick` for a separate, non-LTO build; `--timings` for
+Cargo reports; `--jobs N`; `--instrumented` for frame pointers and debug information;
+`--native` for CPU-specific, non-portable binaries; and `--mold` for Linux linking.
+Mold is not used for Windows PE DLLs. Combine these options as needed, for example
+`./build-and-install.sh --quick --mold --jobs 4 --no-install`.
+
 > **32-bit Games & Optional Windows PE DLLs**:
 > - For 32-bit (`i686`) games: `rustup target add i686-unknown-linux-gnu` (plus 32-bit glibc multilib on host, or a Fedora `distrobox` container — `build-all.sh` automatically delegates linking to `distrobox` on immutable Fedora/Bazzite/Silverblue hosts!).
 > - For optional Windows PE DLLs (`rustspeed_wine.dll` / `rustspeed_wine32.dll`): `rustup target add x86_64-pc-windows-gnu i686-pc-windows-gnu` with `mingw-w64` installed (also auto-delegated to `distrobox` if available).
