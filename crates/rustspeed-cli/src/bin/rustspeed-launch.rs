@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -41,27 +42,30 @@ fn match_anticheat_str(s: &str) -> Option<&'static str> {
 /// Inspect command args and directories (each paired with its maximum recursion depth;
 /// `0` checks immediate entries only, `3` walks up to 3 levels of subdirectories).
 /// Returns the first matched marker immediately.
-fn detect_anticheat_marker(args: &[String], dirs: &[(PathBuf, usize)]) -> Option<&'static str> {
+fn detect_anticheat_marker(
+    args: &[String],
+    dirs: &[(PathBuf, usize)],
+) -> io::Result<Option<&'static str>> {
     for arg in args {
         if let Some(marker) = match_anticheat_str(arg) {
-            return Some(marker);
+            return Ok(Some(marker));
         }
     }
 
     for (dir, max_depth) in dirs {
-        if let Some(marker) = check_dir_for_anticheat(dir, *max_depth) {
-            return Some(marker);
+        if let Some(marker) = check_dir_for_anticheat(dir, *max_depth)? {
+            return Ok(Some(marker));
         }
     }
 
-    None
+    Ok(None)
 }
 
-fn check_dir_for_anticheat(dir: &Path, max_depth: usize) -> Option<&'static str> {
+fn check_dir_for_anticheat(dir: &Path, max_depth: usize) -> io::Result<Option<&'static str>> {
     scan_dir_for_anticheat(dir, max_depth, false)
 }
 
-fn check_parent_for_anticheat(dir: &Path) -> Option<&'static str> {
+fn check_parent_for_anticheat(dir: &Path) -> io::Result<Option<&'static str>> {
     scan_dir_for_anticheat(dir, 0, true)
 }
 
@@ -69,9 +73,9 @@ fn scan_dir_for_anticheat(
     dir: &Path,
     max_depth: usize,
     skip_shared_steam_runtimes: bool,
-) -> Option<&'static str> {
+) -> io::Result<Option<&'static str>> {
     if let Some(marker) = match_anticheat_str(&dir.to_string_lossy()) {
-        return Some(marker);
+        return Ok(Some(marker));
     }
 
     let steam_common = skip_shared_steam_runtimes
@@ -80,58 +84,41 @@ fn scan_dir_for_anticheat(
             .parent()
             .and_then(Path::file_name)
             .is_some_and(|name| name == "steamapps");
-    let entries = fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
+    let with_path =
+        |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", dir.display()));
+    let entries = fs::read_dir(dir).map_err(with_path)?;
+    for entry in entries {
+        let entry = entry.map_err(with_path)?;
         let name = entry.file_name();
         if steam_common
             && (name.eq_ignore_ascii_case("Proton EasyAntiCheat Runtime")
                 || name.eq_ignore_ascii_case("Proton BattlEye Runtime"))
-            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry.file_type().map_err(with_path)?.is_dir()
         {
             continue;
         }
         if let Some(marker) = match_anticheat_str(&name.to_string_lossy()) {
-            return Some(marker);
+            return Ok(Some(marker));
         }
 
         if max_depth > 0 {
-            if let Ok(ft) = entry.file_type() {
-                if ft.is_symlink() {
-                    continue;
-                }
-                if ft.is_dir() {
-                    if let Some(marker) =
-                        scan_dir_for_anticheat(&entry.path(), max_depth - 1, false)
-                    {
-                        return Some(marker);
-                    }
+            let ft = entry.file_type().map_err(with_path)?;
+            if ft.is_dir() {
+                if let Some(marker) = scan_dir_for_anticheat(&entry.path(), max_depth - 1, false)? {
+                    return Ok(Some(marker));
                 }
             }
         }
     }
 
-    None
+    Ok(None)
 }
 
 fn check_game_dir_for_anticheat(
     dir: &Path,
     max_depth: usize,
 ) -> std::io::Result<Option<&'static str>> {
-    if let Some(marker) = match_anticheat_str(&dir.to_string_lossy()) {
-        return Ok(Some(marker));
-    }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if let Some(marker) = match_anticheat_str(&entry.file_name().to_string_lossy()) {
-            return Ok(Some(marker));
-        }
-        if max_depth > 0 && entry.file_type()?.is_dir() {
-            if let Some(marker) = check_game_dir_for_anticheat(&entry.path(), max_depth - 1)? {
-                return Ok(Some(marker));
-            }
-        }
-    }
-    Ok(None)
+    scan_dir_for_anticheat(dir, max_depth, false)
 }
 
 fn exec_clean(program: &str, rest: &[String]) -> ExitCode {
@@ -343,23 +330,29 @@ fn main() -> ExitCode {
         all_args.push(program.clone());
         all_args.extend(rest.iter().cloned());
 
-        let mut dirs_to_check = Vec::new();
-        let mut parent_marker = None;
-        if let Ok(cwd) = env::current_dir() {
-            // Recursive scan up to depth 3 in CWD, plus shallow check of parent directory
+        let scan = (|| {
+            let cwd = env::current_dir()?;
             if let Some(parent) = cwd.parent() {
-                parent_marker = check_parent_for_anticheat(parent);
+                if let Some(marker) = check_parent_for_anticheat(parent)? {
+                    return Ok(Some(marker));
+                }
             }
-            dirs_to_check.push((cwd, 3));
-        }
-
-        if let Some(marker) =
-            parent_marker.or_else(|| detect_anticheat_marker(&all_args, &dirs_to_check))
-        {
-            eprintln!(
-                "[rustspeed-launch] Warning: anti-cheat marker `{marker}` detected; launching cleanly without injection (pass --force to override)."
-            );
-            return exec_clean(&program, &rest);
+            detect_anticheat_marker(&all_args, &[(cwd, 3)])
+        })();
+        match scan {
+            Ok(Some(marker)) => {
+                eprintln!(
+                    "[rustspeed-launch] Warning: anti-cheat marker `{marker}` detected; launching without adding rustspeed injection."
+                );
+                return exec_clean(&program, &rest);
+            }
+            Err(error) => {
+                eprintln!(
+                    "[rustspeed-launch] Warning: anti-cheat scan incomplete ({error}); launching without adding rustspeed injection."
+                );
+                return exec_clean(&program, &rest);
+            }
+            Ok(None) => {}
         }
     }
 
@@ -556,13 +549,13 @@ mod tests {
             "/games/EldenRing/start_protected_game.exe".to_string(),
         ];
         assert_eq!(
-            detect_anticheat_marker(&args, &[]),
+            detect_anticheat_marker(&args, &[]).unwrap(),
             Some("start_protected_game.exe")
         );
 
         let eac_args = vec!["C:\\Games\\Foo\\EAC_Launcher.exe".to_string()];
         assert_eq!(
-            detect_anticheat_marker(&eac_args, &[]),
+            detect_anticheat_marker(&eac_args, &[]).unwrap(),
             Some("eac_launcher.exe")
         );
     }
@@ -577,7 +570,7 @@ mod tests {
         let args = vec!["/games/SinglePlayer/game.exe".to_string()];
         // Shallow check of parent dir (root) detects EasyAntiCheat
         assert_eq!(
-            detect_anticheat_marker(&args, &[(root.clone(), 0), (sub.clone(), 3)]),
+            detect_anticheat_marker(&args, &[(root.clone(), 0), (sub.clone(), 3)]).unwrap(),
             Some("EasyAntiCheat")
         );
 
@@ -592,7 +585,9 @@ mod tests {
         fs::write(nested.join("EasyAntiCheat_EOS.dll"), b"").unwrap();
 
         let args = vec!["/games/SinglePlayer/game.exe".to_string()];
-        assert!(detect_anticheat_marker(&args, &[(root.clone(), 3)]).is_some());
+        assert!(detect_anticheat_marker(&args, &[(root.clone(), 3)])
+            .unwrap()
+            .is_some());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -605,7 +600,10 @@ mod tests {
         fs::write(too_deep.join("EasyAntiCheat_EOS.dll"), b"").unwrap();
 
         let args = vec!["/games/SinglePlayer/game.exe".to_string()];
-        assert_eq!(detect_anticheat_marker(&args, &[(root.clone(), 3)]), None);
+        assert_eq!(
+            detect_anticheat_marker(&args, &[(root.clone(), 3)]).unwrap(),
+            None
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -629,7 +627,7 @@ mod tests {
             fs::create_dir_all(&case_dir).unwrap();
             fs::write(case_dir.join(filename), b"").unwrap();
             assert_eq!(
-                detect_anticheat_marker(&[], &[(case_dir.clone(), 0)]),
+                detect_anticheat_marker(&[], &[(case_dir.clone(), 0)]).unwrap(),
                 Some(*expected)
             );
         }
@@ -643,7 +641,10 @@ mod tests {
         fs::write(root.join("game.exe"), b"").unwrap();
 
         let args = vec!["/games/Hades/Hades.exe".to_string()];
-        assert_eq!(detect_anticheat_marker(&args, &[(root.clone(), 3)]), None);
+        assert_eq!(
+            detect_anticheat_marker(&args, &[(root.clone(), 3)]).unwrap(),
+            None
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -657,17 +658,26 @@ mod tests {
         fs::create_dir_all(common.join("Proton EasyAntiCheat Runtime")).unwrap();
         fs::create_dir_all(common.join("Proton BattlEye Runtime")).unwrap();
 
-        assert_eq!(check_parent_for_anticheat(&common), None);
-        assert_eq!(check_dir_for_anticheat(&game, 3), None);
+        assert_eq!(check_parent_for_anticheat(&common).unwrap(), None);
+        assert_eq!(check_dir_for_anticheat(&game, 3).unwrap(), None);
 
         fs::create_dir_all(game.join("EasyAntiCheat")).unwrap();
-        assert_eq!(check_dir_for_anticheat(&game, 3), Some("EasyAntiCheat"));
+        assert_eq!(
+            check_dir_for_anticheat(&game, 3).unwrap(),
+            Some("EasyAntiCheat")
+        );
         fs::create_dir_all(common.join("EasyAntiCheat")).unwrap();
-        assert_eq!(check_parent_for_anticheat(&common), Some("EasyAntiCheat"));
+        assert_eq!(
+            check_parent_for_anticheat(&common).unwrap(),
+            Some("EasyAntiCheat")
+        );
 
         let other = root.join("other");
         fs::create_dir_all(other.join("Proton EasyAntiCheat Runtime")).unwrap();
-        assert_eq!(check_parent_for_anticheat(&other), Some("EasyAntiCheat"));
+        assert_eq!(
+            check_parent_for_anticheat(&other).unwrap(),
+            Some("EasyAntiCheat")
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -682,6 +692,16 @@ mod tests {
             Some("EasyAntiCheat")
         );
         assert!(check_game_dir_for_anticheat(&root.join("missing"), 3).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn automatic_scan_reports_inaccessible_directories() {
+        let root = unique_temp_dir("scan_error");
+        let missing = root.join("missing");
+        let error = detect_anticheat_marker(&[], &[(missing.clone(), 3)]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains(&missing.display().to_string()));
         fs::remove_dir_all(&root).unwrap();
     }
 }

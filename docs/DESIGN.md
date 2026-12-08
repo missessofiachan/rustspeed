@@ -2,11 +2,12 @@
 
 Authoritative visual and interaction design reference for `rustspeed-gui` (`egui` / `eframe`).
 
-## Visual Palette (Dark Slate)
+## Visual Palette (Dark Trans Pride)
 
-- **Panel Background**: `rgb(17, 20, 26)`
-- **Card / Group Fill**: `rgb(24, 29, 38)` with `1px` border `rgb(45, 55, 72)`
-- **Interactive Controls**: Inactive `rgb(30, 37, 49)`, Hovered `rgb(43, 53, 70)`, Selection `rgb(37, 99, 235)`
+- **Panel Background**: `rgb(17, 20, 30)`
+- **Card / Group Fill**: `rgb(26, 29, 42)` with `1px` border `rgb(67, 74, 98)`
+- **Interactive Controls**: Inactive `rgb(36, 40, 58)`, Hovered `rgb(61, 58, 80)`, Selection `rgb(50, 105, 160)` with pink `rgb(245, 169, 184)` stroke
+- **Pride Accents**: Blue `rgb(91, 206, 250)`, pink `rgb(245, 169, 184)`, and white, including the five-stripe header
 - **Semantic Status Accents**:
   - **Active / Hooked**: Emerald `rgb(34, 197, 94)` (button fill `rgb(20, 83, 45)`)
   - **Paused / Idle**: Muted Slate `rgb(148, 163, 184)`
@@ -20,12 +21,12 @@ Authoritative visual and interaction design reference for `rustspeed-gui` (`egui
 1. **Single-Column Compact Window**: Default `470x660` (`min 410x500`), vertical scroll, `8x6` item spacing.
 2. **At-a-Glance Telemetry First**:
    - Top header displays live mode badge (`PAUSED`, `ACTIVE`, `TURBO HOLD`, `SLOW-MO HOLD`) and `Always on Top` pin.
-   - Telemetry card lists attached processes (`PRIMARY` and `CONTAINER` tags), per-process `Unhook`/`Rehook`, log-scaled progress bar (`0.05x..=20.0x` so `1.0x` sits near center), and rolling live-vs-target speed sparkline.
+   - Telemetry card lists attached processes (`PRIMARY` and `CONTAINER` tags), per-process `Unhook`/`Rehook`, log-scaled progress bar (`0.05x..=20.0x` so `1.0x` sits near center), and rolling live-vs-target speed sparkline. Additional process telemetry and bulk actions are available in `Process details`.
 3. **Zero-Friction Speed Control**:
    - Full-width `40px`-tall primary toggle button.
    - Logarithmic slider (`0.05x..=20.0x`, unclamped up to `50.0x`), fine step buttons, and 5 equal-width preset buttons.
 4. **Collapsible Secondary Panels**:
-   - Keep `Saved Game Profiles` and `Global Hotkeys & Hold Modes` inside `CollapsingHeader`s so primary gameplay controls remain visible without scrolling.
+   - Keep `Advanced Options`, `Saved Game Profiles` and `Global Hotkeys & Hold Modes` inside `CollapsingHeader`s so primary gameplay controls remain visible without scrolling. Safety warnings remain visible when relevant.
 5. **Safe Rebinding & Hold Semantics**:
    - Momentary hold modes (`HoldTurbo`, `HoldSlowMo`) never overwrite saved per-game profiles.
    - `Esc` cancels active key capture; `Backspace`/`Delete` unbinds (`0`); `MouseLeft`/`MouseRight` are ignored during capture.

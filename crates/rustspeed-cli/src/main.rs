@@ -15,6 +15,7 @@ use rustspeed_core::{
 use serde::Serialize;
 
 mod flatpak;
+mod process_probe;
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
 
@@ -119,6 +120,9 @@ enum Commands {
         /// Probe file and shared-memory access inside an installed Flatpak application
         #[arg(long)]
         flatpak_app: Option<String>,
+        /// Probe the filesystem view of a live game/UMU process using its host PID
+        #[arg(long)]
+        process_pid: Option<u32>,
     },
 }
 
@@ -335,7 +339,7 @@ fn run_watch(shm: ShmHandle, interval_ms: u64) {
 fn run_daemon(shm: ShmHandle, force_hotkeys: bool) -> Result<(), Box<dyn std::error::Error>> {
     install_signal_handlers();
     let my_pid = std::process::id();
-    let config = AppConfig::load();
+    let config = AppConfig::load()?;
     let hk = config.hotkeys.clone();
 
     println!(
@@ -441,8 +445,8 @@ fn run_daemon(shm: ShmHandle, force_hotkeys: bool) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
-fn handle_profile_cmd(action: ProfileCommands) {
-    let mut cfg = AppConfig::load();
+fn handle_profile_cmd(action: ProfileCommands) -> io::Result<()> {
+    let mut cfg = AppConfig::load()?;
     match action {
         ProfileCommands::List => {
             println!("Config File : {}", AppConfig::config_path().display());
@@ -494,10 +498,8 @@ fn handle_profile_cmd(action: ProfileCommands) {
         ProfileCommands::Delete { exe } => {
             let key = exe.trim().to_ascii_lowercase();
             if cfg.profiles.remove(&key).is_some() {
-                match cfg.save() {
-                    Ok(()) => println!("Deleted profile `{key}`."),
-                    Err(error) => eprintln!("Failed to save config: {error}"),
-                }
+                cfg.save()?;
+                println!("Deleted profile `{key}`.");
             } else {
                 println!("No saved profile found for `{key}`.");
             }
@@ -506,26 +508,23 @@ fn handle_profile_cmd(action: ProfileCommands) {
             let key = exe.trim().to_ascii_lowercase();
             if key == "defaults" || key == "default" {
                 cfg.defaults = GameProfile::default();
-                match cfg.save() {
-                    Ok(()) => println!("Reset `defaults` profile back to factory settings."),
-                    Err(error) => eprintln!("Failed to save config: {error}"),
-                }
+                cfg.save()?;
+                println!("Reset `defaults` profile back to factory settings.");
             } else {
                 cfg.profiles.insert(key.clone(), GameProfile::default());
-                match cfg.save() {
-                    Ok(()) => println!("Reset profile `{key}` back to factory settings."),
-                    Err(error) => eprintln!("Failed to save config: {error}"),
-                }
+                cfg.save()?;
+                println!("Reset profile `{key}` back to factory settings.");
             }
         }
     }
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     if let Commands::Profile { action } = cli.command {
-        handle_profile_cmd(action);
+        handle_profile_cmd(action)?;
         return Ok(());
     }
 
@@ -656,8 +655,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if is_armed() { "yes" } else { "no" }
             );
         }
-        Commands::Doctor { flatpak_app } => {
-            run_doctor(&shm, flatpak_app.as_deref())?;
+        Commands::Doctor {
+            flatpak_app,
+            process_pid,
+        } => {
+            run_doctor(&shm, flatpak_app.as_deref(), process_pid)?;
         }
         Commands::Profile { .. } => unreachable!(),
     }
@@ -665,7 +667,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn run_doctor(shm: &ShmHandle, flatpak_app: Option<&str>) -> io::Result<()> {
+fn run_doctor(
+    shm: &ShmHandle,
+    flatpak_app: Option<&str>,
+    process_pid: Option<u32>,
+) -> io::Result<()> {
     use std::path::PathBuf;
     println!("rustspeed doctor");
     println!("================");
@@ -767,7 +773,7 @@ fn run_doctor(shm: &ShmHandle, flatpak_app: Option<&str>) -> io::Result<()> {
     } else {
         println!("  [!!] Input hotkeys  : no readable /dev/input/event* devices (run `sudo usermod -aG input $USER` and re-login)");
     }
-    if let Some(app) = flatpak_app {
+    if flatpak_app.is_some() || process_pid.is_some() {
         let launcher = exe_dir
             .as_ref()
             .map(|dir| dir.join("rustspeed-launch"))
@@ -781,7 +787,12 @@ fn run_doctor(shm: &ShmHandle, flatpak_app: Option<&str>) -> io::Result<()> {
         let preload = preload.as_ref().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "64-bit preload library not found")
         })?;
-        flatpak::diagnose(app, &launcher, preload, preload_32.as_deref(), shm.path())?;
+        if let Some(app) = flatpak_app {
+            flatpak::diagnose(app, &launcher, preload, preload_32.as_deref(), shm.path())?;
+        }
+        if let Some(pid) = process_pid {
+            process_probe::diagnose(pid, &launcher, preload, preload_32.as_deref(), shm.path())?;
+        }
     }
     Ok(())
 }

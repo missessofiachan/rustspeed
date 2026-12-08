@@ -13,8 +13,8 @@ use rustspeed_core::config::{key_name, AppConfig, HotkeyBindings};
 use rustspeed_core::controller::{ControllerEngine, HoldMode, RebindTarget};
 use rustspeed_core::hotkeys::{HotkeyListener, SPEED_PRESETS};
 use rustspeed_core::{
-    arm_next_launch, armed_sentinel_path, disarm, is_armed, ShmHandle, MAX_PROCESS_SLOTS,
-    MAX_SPEED, MIN_SPEED,
+    arm_next_launch, armed_sentinel_path, disarm, is_armed, ProcessSlotInfo, ShmHandle,
+    MAX_PROCESS_SLOTS, MAX_SPEED, MIN_SPEED,
 };
 
 const SPARKLINE_CAPACITY: usize = 80;
@@ -23,9 +23,57 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+#[derive(Default)]
+struct LaunchOptions {
+    binary: String,
+    armed_only: bool,
+    gamescope: bool,
+    mangohud: bool,
+    faugus: bool,
+    exact_exe: String,
+    game_dir: String,
+}
+
+impl LaunchOptions {
+    fn command(&self, target_filter: &str) -> Result<String, &'static str> {
+        let exe = self.exact_exe.as_str();
+        if !exe.is_empty()
+            && (exe.trim() != exe || exe.starts_with('-') || exe.contains(['/', '\\']))
+        {
+            return Err("Exact executable must be a basename without leading or trailing spaces.");
+        }
+        if self.game_dir.starts_with('-') {
+            return Err("Game directory must be a path, not an option.");
+        }
+        let mut parts = Vec::new();
+        if self.gamescope {
+            parts.push("gamescope -f --".to_string());
+        }
+        if self.mangohud {
+            parts.push("mangohud".to_string());
+        }
+        parts.push(shell_quote(&self.binary));
+        if self.armed_only {
+            parts.push("--armed-only".to_string());
+        }
+        if !exe.is_empty() {
+            parts.push(format!("--target-exe {}", shell_quote(exe)));
+        } else if !target_filter.trim().is_empty() {
+            parts.push(format!("--target {}", shell_quote(target_filter.trim())));
+        }
+        if !self.game_dir.is_empty() {
+            parts.push(format!("--game-dir {}", shell_quote(&self.game_dir)));
+        }
+        if !self.faugus {
+            parts.push("%command%".to_string());
+        }
+        Ok(parts.join(" "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::shell_quote;
+    use super::{egui, shell_quote, LaunchOptions, ProcessSlotInfo, RustSpeedApp};
     use std::process::Command;
 
     #[test]
@@ -41,6 +89,112 @@ mod tests {
                 .unwrap();
             assert!(output.status.success());
             assert_eq!(output.stdout, value.as_bytes());
+        }
+    }
+
+    #[test]
+    fn launch_builder_quotes_paths_and_selects_exact_target() {
+        let mut options = LaunchOptions {
+            binary: "/path with spaces/rustspeed-launch".into(),
+            exact_exe: "Game's.exe".into(),
+            game_dir: "/games/My Game".into(),
+            ..Default::default()
+        };
+        let command = options.command("other").unwrap();
+        let output = Command::new("sh")
+            .args(["-c", &format!("set -- {command}; printf '%s\\n' \"$@\"")])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "/path with spaces/rustspeed-launch",
+                "--target-exe",
+                "Game's.exe",
+                "--game-dir",
+                "/games/My Game",
+                "%command%"
+            ]
+        );
+        options.faugus = true;
+        assert!(!options.command("other").unwrap().contains("%command%"));
+        options.exact_exe = "dir/game.exe".into();
+        assert!(options.command("").is_err());
+        options.exact_exe.clear();
+        options.game_dir = "-bad".into();
+        assert!(options.command("").is_err());
+    }
+
+    #[test]
+    fn long_process_names_leave_the_action_visible() {
+        for width in [260.0, 410.0] {
+            for unhooked in [false, true] {
+                let ctx = egui::Context::default();
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 300.0),
+                    )),
+                    ..Default::default()
+                };
+                let process = ProcessSlotInfo {
+                    slot_index: 0,
+                    pid: 123,
+                    foreign_pid_ns: true,
+                    name: "a_very_long_game_executable_name".repeat(10),
+                    unhooked,
+                    clock_sources: 0,
+                    hook_calls: 0,
+                    effective_speed: 1.0,
+                    virtual_drift_ms: 0,
+                    bypassed_threads: 0,
+                };
+                let mut bounds = None;
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let right = ui.available_rect_before_wrap().right();
+                        let action = RustSpeedApp::draw_process_row(ui, &process, true);
+                        bounds = Some((action.rect, right));
+                    });
+                });
+                let (action, right) = bounds.unwrap();
+                assert!(action.right() <= right + 0.1, "{action:?} exceeds {right}");
+                assert!(action.width() >= 76.0);
+            }
+        }
+    }
+
+    #[test]
+    fn presets_show_the_selected_target_and_wrap_when_narrow() {
+        for (speed, expect_selected) in [(1.0, true), (1.25, false)] {
+            let ctx = egui::Context::default();
+            RustSpeedApp::configure_visuals(&ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(260.0, 300.0),
+                )),
+                ..Default::default()
+            };
+            let mut bounds = None;
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let right = ui.available_rect_before_wrap().right();
+                    assert_eq!(RustSpeedApp::draw_quick_presets(ui, speed, true), None);
+                    bounds = Some((ui.min_rect().right(), right));
+                });
+            });
+            let (used_right, right) = bounds.unwrap();
+            assert!(used_right <= right + 0.1, "{used_right} exceeds {right}");
+            let selection = ctx.style().visuals.selection.bg_fill;
+            let selected = output.shapes.iter().any(
+                |shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == selection),
+            );
+            assert_eq!(selected, expect_selected);
         }
     }
 }
@@ -92,10 +246,8 @@ pub struct RustSpeedApp {
     ctrl: Arc<Mutex<ControllerEngine>>,
     hotkeys: HotkeyListener,
     health: PreloadHealth,
-    base_launch_bin: String,
-    wrap_armed_only: bool,
-    wrap_gamescope: bool,
-    wrap_mangohud: bool,
+    config_load_error: Option<String>,
+    launch: LaunchOptions,
     copied_until: Option<Instant>,
     last_calls: u64,
     last_slot_calls: [u64; MAX_PROCESS_SLOTS],
@@ -121,7 +273,10 @@ impl RustSpeedApp {
         Self::configure_visuals(&cc.egui_ctx);
 
         let my_pid = std::process::id();
-        let config = AppConfig::load();
+        let (config, config_load_error) = match AppConfig::load() {
+            Ok(config) => (config, None),
+            Err(error) => (AppConfig::default(), Some(error.to_string())),
+        };
         let shm = ShmHandle::open_or_create(None)?;
         let last_calls = shm.telemetry().total_hook_calls();
 
@@ -131,7 +286,11 @@ impl RustSpeedApp {
         }
 
         let initial_bindings = config.hotkeys.clone();
-        let ctrl = Arc::new(Mutex::new(ControllerEngine::new(shm, config)));
+        let ctrl = Arc::new(Mutex::new(ControllerEngine::with_persistence(
+            shm,
+            config,
+            config_load_error.is_none(),
+        )));
 
         let bindings_bridge: Arc<Mutex<Option<Arc<RwLock<HotkeyBindings>>>>> =
             Arc::new(Mutex::new(None));
@@ -163,10 +322,11 @@ impl RustSpeedApp {
             ctrl,
             hotkeys,
             health: PreloadHealth::check(),
-            base_launch_bin: Self::resolve_launch_bin(),
-            wrap_armed_only: false,
-            wrap_gamescope: false,
-            wrap_mangohud: false,
+            config_load_error,
+            launch: LaunchOptions {
+                binary: Self::resolve_launch_bin(),
+                ..Default::default()
+            },
             copied_until: None,
             last_calls,
             last_slot_calls: [0; MAX_PROCESS_SLOTS],
@@ -184,13 +344,17 @@ impl RustSpeedApp {
         style.spacing.button_padding = Vec2::new(9.0, 5.0);
 
         let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(17, 20, 26);
-        visuals.faint_bg_color = Color32::from_rgb(24, 29, 38);
-        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(24, 29, 38);
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(45, 55, 72));
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 37, 49);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(43, 53, 70);
-        visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
+        visuals.panel_fill = Color32::from_rgb(17, 20, 30);
+        visuals.faint_bg_color = Color32::from_rgb(26, 29, 42);
+        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(26, 29, 42);
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(67, 74, 98));
+        visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(226, 232, 240);
+        visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(203, 213, 225);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(36, 40, 58);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(61, 58, 80);
+        visuals.selection.bg_fill = Color32::from_rgb(50, 105, 160);
+        visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(245, 169, 184));
+        visuals.hyperlink_color = Color32::from_rgb(91, 206, 250);
         style.visuals = visuals;
 
         ctx.set_style(style);
@@ -208,26 +372,6 @@ impl RustSpeedApp {
         "rustspeed-launch".to_string()
     }
 
-    fn build_launch_command(&self, target_filter: &str) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        if self.wrap_gamescope {
-            parts.push("gamescope -f --".to_string());
-        }
-        if self.wrap_mangohud {
-            parts.push("mangohud".to_string());
-        }
-        parts.push(shell_quote(&self.base_launch_bin));
-        if self.wrap_armed_only {
-            parts.push("--armed-only".to_string());
-        }
-        let trimmed = target_filter.trim();
-        if !trimmed.is_empty() {
-            parts.push(format!("--target {}", shell_quote(trimmed)));
-        }
-        parts.push("%command%".to_string());
-        parts.join(" ")
-    }
-
     fn draw_status_dot(ui: &mut egui::Ui, color: Color32, filled: bool) {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
         let center = rect.center();
@@ -239,12 +383,120 @@ impl RustSpeedApp {
         }
     }
 
+    fn draw_pride_stripe(ui: &mut egui::Ui) {
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), egui::Sense::hover());
+        let colors = [
+            Color32::from_rgb(91, 206, 250),
+            Color32::from_rgb(245, 169, 184),
+            Color32::WHITE,
+            Color32::from_rgb(245, 169, 184),
+            Color32::from_rgb(91, 206, 250),
+        ];
+        let height = rect.height() / colors.len() as f32;
+        for (i, color) in colors.into_iter().enumerate() {
+            let top = rect.top() + i as f32 * height;
+            let bottom = if i == colors.len() - 1 {
+                rect.bottom()
+            } else {
+                top + height
+            };
+            ui.painter().rect_filled(
+                Rect::from_min_max(Pos2::new(rect.left(), top), Pos2::new(rect.right(), bottom)),
+                0.0,
+                color,
+            );
+        }
+    }
+
+    fn draw_process_row(
+        ui: &mut egui::Ui,
+        proc: &ProcessSlotInfo,
+        primary: bool,
+    ) -> egui::Response {
+        let response = ui
+            .horizontal(|ui| {
+                let color = if proc.unhooked {
+                    Color32::from_rgb(251, 191, 36)
+                } else {
+                    Color32::from_rgb(34, 197, 94)
+                };
+                Self::draw_status_dot(ui, color, true);
+                let action_width = 76.0;
+                let name_width =
+                    (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.0);
+                ui.add_sized(
+                    [name_width, 22.0],
+                    egui::Label::new(RichText::new(&proc.name).strong()).truncate(),
+                )
+                .on_hover_text(&proc.name);
+                let (action, action_color) = if proc.unhooked {
+                    ("Rehook", Color32::from_rgb(34, 197, 94))
+                } else {
+                    ("Unhook", Color32::from_rgb(248, 113, 113))
+                };
+                ui.add_sized(
+                    [action_width, 24.0],
+                    egui::Button::new(RichText::new(action).small().color(action_color)),
+                )
+            })
+            .inner;
+        let mut details = format!("PID {}", proc.pid);
+        if primary {
+            details.push_str("  ·  PRIMARY");
+        }
+        if proc.foreign_pid_ns {
+            details.push_str("  ·  CONTAINER");
+        }
+        if proc.unhooked {
+            details.push_str("  ·  UNHOOKED");
+        }
+        ui.label(
+            RichText::new(details)
+                .small()
+                .color(Color32::from_rgb(148, 163, 184)),
+        )
+        .on_hover_text("Container processes are tracked via their shared-memory heartbeat.");
+        response
+    }
+
+    fn draw_quick_presets(ui: &mut egui::Ui, speed: f64, numpad_on: bool) -> Option<f64> {
+        let count = SPEED_PRESETS.len() as f32;
+        let spacing = ui.spacing().item_spacing.x * (count - 1.0);
+        let btn_w = ((ui.available_width() - spacing) / count).max(58.0);
+        let mut clicked = None;
+        ui.horizontal_wrapped(|ui| {
+            for &(label, val, key_hint) in SPEED_PRESETS {
+                let selected = (speed - val).abs() < 0.01;
+                let text = if numpad_on {
+                    format!("{label}\n[{key_hint}]")
+                } else {
+                    label.to_string()
+                };
+                if ui
+                    .add_sized(
+                        Vec2::new(btn_w, 40.0),
+                        egui::Button::new(text).selected(selected),
+                    )
+                    .on_hover_text("Set this target and enable speed control")
+                    .clicked()
+                {
+                    clicked = Some(val);
+                }
+            }
+        });
+        clicked
+    }
+
     fn draw_speed_sparkline(&self, ui: &mut egui::Ui, active: bool) {
         if self.speed_history.len() < 2 {
             return;
         }
         let desired = Vec2::new(ui.available_width(), 34.0);
-        let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::hover());
+        response.on_hover_text(
+            "Live speed and effective target over time. The effective target is 1.00x while paused or unhooked.",
+        );
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -441,35 +693,15 @@ impl eframe::App for RustSpeedApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
+                Self::draw_pride_stripe(ui);
+                ui.add_space(4.0);
                 // Header row
                 ui.horizontal(|ui| {
-                    ui.heading(RichText::new("rustspeed").strong());
-                    ui.add_space(6.0);
-                    let (badge_filled, badge_text, badge_color) = match st.hold_state {
-                        Some((HoldMode::Turbo, _, _)) => (
-                            true,
-                            format!("TURBO HOLD  {:.2}x", st.speed),
-                            Color32::from_rgb(192, 132, 252),
-                        ),
-                        Some((HoldMode::SlowMo, _, _)) => (
-                            true,
-                            format!("SLOW-MO HOLD  {:.2}x", st.speed),
-                            Color32::from_rgb(56, 189, 248),
-                        ),
-                        None if st.active => (
-                            true,
-                            format!("ACTIVE  {:.2}x", st.speed),
-                            Color32::from_rgb(34, 197, 94),
-                        ),
-                        None => (
-                            false,
-                            "PAUSED  1.00x".to_string(),
-                            Color32::from_rgb(148, 163, 184),
-                        ),
-                    };
-                    Self::draw_status_dot(ui, badge_color, badge_filled);
-                    ui.label(RichText::new(badge_text).strong().color(badge_color));
-
+                    ui.heading(
+                        RichText::new("rustspeed")
+                            .strong()
+                            .color(Color32::from_rgb(245, 169, 184)),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .checkbox(&mut st.config.always_on_top, "Always on Top")
@@ -486,6 +718,25 @@ impl eframe::App for RustSpeedApp {
                         }
                     });
                 });
+                let (badge_filled, badge_text, badge_color) = match st.hold_state {
+                    Some((HoldMode::Turbo, _, _)) => {
+                        (true, "TURBO HOLD", Color32::from_rgb(192, 132, 252))
+                    }
+                    Some((HoldMode::SlowMo, _, _)) => {
+                        (true, "SLOW-MO HOLD", Color32::from_rgb(56, 189, 248))
+                    }
+                    None if st.active => (true, "ACTIVE", Color32::from_rgb(34, 197, 94)),
+                    None => (false, "PAUSED", Color32::from_rgb(148, 163, 184)),
+                };
+                ui.horizontal_wrapped(|ui| {
+                    Self::draw_status_dot(ui, badge_color, badge_filled);
+                    ui.label(RichText::new(badge_text).strong().color(badge_color));
+                    ui.label(
+                        RichText::new(format!("Target {:.2}x", st.speed))
+                            .strong()
+                            .color(Color32::from_rgb(226, 232, 240)),
+                    );
+                });
 
                 // Preload library health warning banner (catches missing 32-bit or 64-bit .so)
                 if !self.health.has_64bit || !self.health.has_32bit {
@@ -494,26 +745,19 @@ impl eframe::App for RustSpeedApp {
                         .stroke(Stroke::new(1.0, Color32::from_rgb(245, 158, 11)))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let msg = if !self.health.has_64bit {
-                                    "⚠ 64-bit librustspeed_preload.so missing! Run ./scripts/build-all.sh"
-                                } else {
-                                    "⚠ 32-bit librustspeed_preload_32.so missing — 32-bit games (e.g. Dawn of War 2) won't hook. Run ./scripts/build-all.sh"
-                                };
-                                ui.label(
-                                    RichText::new(msg)
-                                        .small()
-                                        .color(Color32::from_rgb(251, 191, 36)),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("Recheck").clicked() {
-                                            self.health = PreloadHealth::check();
-                                        }
-                                    },
-                                );
-                            });
+                            let msg = if !self.health.has_64bit {
+                                "⚠ 64-bit librustspeed_preload.so missing! Run ./scripts/build-all.sh"
+                            } else {
+                                "⚠ 32-bit librustspeed_preload_32.so missing — 32-bit games (e.g. Dawn of War 2) won't hook. Run ./scripts/build-all.sh"
+                            };
+                            ui.label(
+                                RichText::new(msg)
+                                    .small()
+                                    .color(Color32::from_rgb(251, 191, 36)),
+                            );
+                            if ui.small_button("Recheck").clicked() {
+                                self.health = PreloadHealth::check();
+                            }
                         });
                 }
 
@@ -530,6 +774,21 @@ impl eframe::App for RustSpeedApp {
                             );
                         });
                 }
+                if let Some(error) = &self.config_load_error {
+                    ui.add_space(4.0);
+                    egui::Frame::group(ui.style())
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(245, 158, 11)))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(format!(
+                                    "Configuration could not be loaded: {error}\nUsing temporary defaults; saving is disabled to protect the file. Repair or restore it, then restart rustspeed."
+                                ))
+                                .small()
+                                .color(Color32::from_rgb(251, 191, 36)),
+                            );
+                        });
+                }
 
                 ui.separator();
 
@@ -537,136 +796,34 @@ impl eframe::App for RustSpeedApp {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if tel.processes.is_empty() {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             Self::draw_status_dot(ui, Color32::from_rgb(148, 163, 184), false);
-                            ui.label("Waiting for game to launch (Proton or Linux native)...");
+                            ui.label("Waiting for a Proton or native Linux game...");
                         });
                     } else {
-                        if tel.processes.len() > 1 {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} processes attached",
-                                        tel.processes.len()
-                                    ))
-                                    .small()
-                                    .weak(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("Unhook All").clicked() {
-                                            st.shm.unhook_all();
-                                            st.active = false;
-                                        }
-                                        if ui.small_button("Rehook All").clicked() {
-                                            st.shm.rehook_all();
-                                        }
-                                    },
-                                );
-                            });
-                            ui.separator();
-                        }
-
-                        for proc in &tel.processes {
-                            ui.horizontal(|ui| {
-                                if proc.unhooked {
-                                    Self::draw_status_dot(
-                                        ui,
-                                        Color32::from_rgb(251, 191, 36),
-                                        true,
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Unhooked: {} (PID {})",
-                                            proc.name, proc.pid
-                                        ))
-                                        .strong(),
-                                    );
-                                } else {
-                                    Self::draw_status_dot(
-                                        ui,
-                                        Color32::from_rgb(34, 197, 94),
-                                        true,
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} (PID {})",
-                                            proc.name, proc.pid
-                                        ))
-                                        .strong(),
-                                    );
-                                    if tel.processes.len() > 1
-                                        && primary_slot == Some(proc.slot_index)
-                                    {
-                                        ui.label(
-                                            RichText::new("PRIMARY")
-                                                .small()
-                                                .strong()
-                                                .color(Color32::from_rgb(96, 165, 250)),
-                                        );
-                                    }
-                                    if proc.foreign_pid_ns {
-                                        ui.label(
-                                            RichText::new("CONTAINER")
-                                                .small()
-                                                .color(Color32::from_rgb(148, 163, 184)),
-                                        )
-                                        .on_hover_text(
-                                            "Running in an isolated container PID namespace (tracked via live SHM heartbeat)",
-                                        );
-                                    }
-                                }
-
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if proc.unhooked {
-                                            let btn = egui::Button::new(
-                                                RichText::new("Rehook")
-                                                    .small()
-                                                    .color(Color32::from_rgb(34, 197, 94)),
-                                            );
-                                            if ui.add(btn).clicked() {
-                                                st.shm.set_slot_unhooked(proc.slot_index, false);
-                                            }
-                                        } else {
-                                            let btn = egui::Button::new(
-                                                RichText::new("Unhook")
-                                                    .small()
-                                                    .color(Color32::from_rgb(248, 113, 113)),
-                                            );
-                                            if ui.add(btn).clicked() {
-                                                st.shm.set_slot_unhooked(proc.slot_index, true);
-                                            }
-                                        }
-                                    },
-                                );
-                            });
-
-                            let drift_sec = (proc.virtual_drift_ms as f64) / 1000.0;
-                            let rate = self
-                                .slot_calls_per_sec
-                                .get(proc.slot_index)
-                                .copied()
-                                .unwrap_or(0);
-                            ui.label(
-                                RichText::new(format!(
-                                    "  Live: {:.2}x  |  Drift: {:+.1}s  |  {}/s  |  {} bypassed thread(s)",
-                                    proc.effective_speed, drift_sec, rate, proc.bypassed_threads
-                                ))
+                        ui.label(
+                            RichText::new(format!("{} process(es) attached", tel.processes.len()))
                                 .small()
-                                .weak(),
-                            );
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        for proc in &tel.processes {
+                            if Self::draw_process_row(
+                                ui,
+                                proc,
+                                primary_slot == Some(proc.slot_index),
+                            )
+                            .clicked()
+                            {
+                                if proc.unhooked {
+                                    st.shm.set_slot_unhooked(proc.slot_index, false);
+                                } else {
+                                    st.shm.set_slot_unhooked(proc.slot_index, true);
+                                }
+                            }
                         }
 
                         // Live visual speed gauge + sparkline for the primary game process
                         if let Some(ref prim) = primary_proc {
-                            let target_eff = if st.active && !prim.unhooked {
-                                st.speed
-                            } else {
-                                1.0
-                            };
                             let live_spd = if prim.unhooked {
                                 1.0
                             } else {
@@ -683,18 +840,65 @@ impl eframe::App for RustSpeedApp {
                                 Color32::from_rgb(22, 163, 74)
                             };
                             ui.add_space(3.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(format!("Live {live_spd:.2}x")).strong());
+                                let target_label = if st.active && !prim.unhooked {
+                                    "Target"
+                                } else {
+                                    "Selected target"
+                                };
+                                ui.label(
+                                    RichText::new(format!("{target_label} {:.2}x", st.speed))
+                                        .color(Color32::from_rgb(148, 163, 184)),
+                                );
+                            });
                             ui.add(
                                 ProgressBar::new(norm.clamp(0.02, 1.0))
                                     .fill(bar_color)
-                                    .desired_height(16.0)
-                                    .text(format!(
-                                        "Live Ramped: {live_spd:.2}x  /  Target: {target_eff:.2}x   ({} calls/s)",
-                                        self.calls_per_sec
-                                    )),
+                                    .desired_height(8.0),
                             );
                             ui.add_space(2.0);
                             self.draw_speed_sparkline(ui, st.active && !prim.unhooked);
                         }
+                        egui::CollapsingHeader::new("Process details")
+                            .id_salt("process_details")
+                            .show(ui, |ui| {
+                                if tel.processes.len() > 1 {
+                                    ui.horizontal_wrapped(|ui| {
+                                        if ui.small_button("Unhook All").clicked() {
+                                            st.shm.unhook_all();
+                                            st.active = false;
+                                        }
+                                        if ui.small_button("Rehook All").clicked() {
+                                            st.shm.rehook_all();
+                                        }
+                                    });
+                                }
+                                ui.label(
+                                    RichText::new(format!("Total: {} calls/s", self.calls_per_sec))
+                                        .small()
+                                        .color(Color32::from_rgb(148, 163, 184)),
+                                );
+                                for proc in &tel.processes {
+                                    let rate = self
+                                        .slot_calls_per_sec
+                                        .get(proc.slot_index)
+                                        .copied()
+                                        .unwrap_or(0);
+                                    ui.label(RichText::new(format!("{} (PID {})", proc.name, proc.pid)).small().strong());
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Live: {:.2}x  ·  Drift: {:+.1}s  ·  {}/s  ·  {} bypassed thread(s)",
+                                            proc.effective_speed,
+                                            (proc.virtual_drift_ms as f64) / 1000.0,
+                                            rate,
+                                            proc.bypassed_threads
+                                        ))
+                                        .small()
+                                        .color(Color32::from_rgb(148, 163, 184)),
+                                    );
+                                }
+                            });
                     }
                 });
 
@@ -738,9 +942,9 @@ impl eframe::App for RustSpeedApp {
                 )
                 .fill(btn_fill)
                 .stroke(btn_stroke)
-                .min_size(Vec2::new(ui.available_width(), 40.0));
+                .wrap();
                 if ui
-                    .add(btn)
+                    .add_sized([ui.available_width(), 40.0], btn)
                     .on_hover_text("Shortcut: global toggle hotkey or Spacebar when window focused")
                     .clicked()
                 {
@@ -752,11 +956,13 @@ impl eframe::App for RustSpeedApp {
                 ui.add_space(10.0);
 
                 // Full-width Speed Slider & Fine Adjustment
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Speed Multiplier").strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("Range: 0.05x – 50.0x").small().weak());
-                    });
+                    ui.label(
+                        RichText::new("Range: 0.05x – 50.0x")
+                            .small()
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
                 });
 
                 let mut changed = false;
@@ -778,7 +984,7 @@ impl eframe::App for RustSpeedApp {
                     }
                 });
 
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for (label, delta) in [("-0.5x", -0.5), ("-0.1x", -0.1)] {
                         if ui.button(label).clicked() {
                             st.speed = (st.speed + delta).clamp(MIN_SPEED, MAX_SPEED);
@@ -809,38 +1015,29 @@ impl eframe::App for RustSpeedApp {
 
                 // Quick Presets
                 ui.label(RichText::new("Quick Presets").strong());
-                ui.horizontal(|ui| {
-                    let count = SPEED_PRESETS.len() as f32;
-                    let spacing = ui.spacing().item_spacing.x * (count - 1.0);
-                    let btn_w = ((ui.available_width() - spacing) / count).max(58.0);
-                    let numpad_on = st.config.hotkeys.enable_numpad;
-                    for &(label, val, key_hint) in SPEED_PRESETS {
-                        let selected = st.active && (st.speed - val).abs() < 0.01;
-                        let text = if numpad_on {
-                            format!("{label}\n[{key_hint}]")
-                        } else {
-                            label.to_string()
-                        };
-                        if ui
-                            .add_sized(
-                                Vec2::new(btn_w, 40.0),
-                                egui::Button::new(text).selected(selected),
-                            )
-                            .clicked()
-                        {
-                            st.hold_state = None;
-                            st.apply_speed(val, true);
-                        }
-                    }
-                });
+                if let Some(val) =
+                    Self::draw_quick_presets(ui, st.speed, st.config.hotkeys.enable_numpad)
+                {
+                    st.hold_state = None;
+                    st.apply_speed(val, true);
+                }
 
                 ui.add_space(10.0);
 
+                let filter_id = egui::Id::new("target_filter_edit");
+                if !ctx.memory(|m| m.has_focus(filter_id))
+                    && st.target_filter != tel.target_filter
+                {
+                    st.target_filter = tel.target_filter.clone();
+                }
+
                 // Options & Per-Game Profile Card
-                egui::Frame::group(ui.style()).show(ui, |ui| {
+                egui::CollapsingHeader::new(RichText::new("Advanced Options").strong())
+                    .id_salt("advanced_options")
+                    .show(ui, |ui| {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Options").strong());
+                    ui.horizontal_wrapped(|ui| {
                         if let Some(ref exe) = st.active_profile_exe {
                             ui.label(
                                 RichText::new(format!("(profile: {exe})"))
@@ -850,18 +1047,15 @@ impl eframe::App for RustSpeedApp {
                         } else {
                             ui.label(RichText::new("(default profile)").small().weak());
                         }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .small_button("Reset Profile")
-                                .on_hover_text(
-                                    "Reset options and speed for the active profile back to safe defaults",
-                                )
-                                .clicked()
-                            {
-                                st.reset_current_profile_to_defaults();
-                            }
-                        });
+                        if ui
+                            .small_button("Reset Profile")
+                            .on_hover_text(
+                                "Reset options and speed for the active profile back to safe defaults",
+                            )
+                            .clicked()
+                        {
+                            st.reset_current_profile_to_defaults();
+                        }
                     });
 
                     let mut opt_changed = false;
@@ -913,21 +1107,6 @@ impl eframe::App for RustSpeedApp {
                     {
                         opt_changed = true;
                     }
-                    if st.hook_realtime
-                        && st
-                            .active_profile_exe
-                            .as_deref()
-                            .map(|e| e.ends_with(".exe"))
-                            .unwrap_or(false)
-                    {
-                        ui.label(
-                            RichText::new(
-                                "  Note: Most Proton/UE4 games don't need wall-clock hooking; turn off if audio or online auth acts up.",
-                            )
-                            .small()
-                            .color(Color32::from_rgb(251, 191, 36)),
-                        );
-                    }
                     if ui
                         .checkbox(
                             &mut st.trap_rdtsc,
@@ -945,19 +1124,13 @@ impl eframe::App for RustSpeedApp {
                         st.persist_current_profile();
                     }
 
+                    ui.label("Target process filter:");
                     ui.horizontal(|ui| {
-                        ui.label("Target process filter:");
-                        let filter_id = ui.make_persistent_id("target_filter_edit");
-                        if !ctx.memory(|m| m.has_focus(filter_id))
-                            && st.target_filter != tel.target_filter
-                        {
-                            st.target_filter = tel.target_filter.clone();
-                        }
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut st.target_filter)
                                 .id(filter_id)
                                 .hint_text("optional, e.g. dow2.exe or boltgun")
-                                .desired_width(ui.available_width() - 52.0),
+                                .desired_width((ui.available_width() - 35.0).max(0.0)),
                         );
                         if resp.changed() {
                             st.shm.set_target_filter(&st.target_filter);
@@ -968,6 +1141,22 @@ impl eframe::App for RustSpeedApp {
                         }
                     });
                 });
+                });
+                if st.hook_realtime
+                    && st
+                        .active_profile_exe
+                        .as_deref()
+                        .map(|e| e.ends_with(".exe"))
+                        .unwrap_or(false)
+                {
+                    ui.label(
+                        RichText::new(
+                            "Wall-clock hooking is enabled. Most Proton/UE4 games don't need it; turn it off if audio or online auth acts up.",
+                        )
+                        .small()
+                        .color(Color32::from_rgb(251, 191, 36)),
+                    );
+                }
 
                 ui.add_space(6.0);
 
@@ -995,7 +1184,7 @@ impl eframe::App for RustSpeedApp {
                             if let Some(prof) = st.config.profiles.get(&k) {
                                 let is_current =
                                     st.active_profile_exe.as_deref() == Some(k.as_str());
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     let title = if is_current {
                                         RichText::new(&k)
                                             .strong()
@@ -1003,7 +1192,7 @@ impl eframe::App for RustSpeedApp {
                                     } else {
                                         RichText::new(&k)
                                     };
-                                    ui.label(title);
+                                    ui.add(egui::Label::new(title).wrap());
                                     ui.label(
                                         RichText::new(format!(
                                             "{:.2}x{}{}",
@@ -1015,25 +1204,20 @@ impl eframe::App for RustSpeedApp {
                                         .weak(),
                                     );
 
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui
-                                                .small_button("x")
-                                                .on_hover_text("Delete saved profile")
-                                                .clicked()
-                                            {
-                                                to_delete = Some(k.clone());
-                                            }
-                                            if ui
-                                                .small_button("Load")
-                                                .on_hover_text("Apply this profile's settings now")
-                                                .clicked()
-                                            {
-                                                to_load = Some(k.clone());
-                                            }
-                                        },
-                                    );
+                                    if ui
+                                        .small_button("Load")
+                                        .on_hover_text("Apply this profile's settings now")
+                                        .clicked()
+                                    {
+                                        to_load = Some(k.clone());
+                                    }
+                                    if ui
+                                        .small_button("x")
+                                        .on_hover_text("Delete saved profile")
+                                        .clicked()
+                                    {
+                                        to_delete = Some(k.clone());
+                                    }
                                 });
                             }
                         }
@@ -1069,50 +1253,45 @@ impl eframe::App for RustSpeedApp {
                             );
                         } else {
                             let dev_count = self.hotkeys.device_count.load(Ordering::Acquire);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Active on {dev_count} evdev device(s) (keyboard, mouse & gamepad hotplug)."
-                                    ))
-                                    .small()
-                                    .weak(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .small_button("Reset Defaults")
-                                            .on_hover_text("Restore F5 / F6 / F7 / Mouse5 / Mouse4")
-                                            .clicked()
-                                        {
-                                            st.rebinding = None;
-                                            self.hotkeys
-                                                .capture_mode
-                                                .store(false, Ordering::Release);
-                                            st.config.hotkeys = HotkeyBindings::default();
-                                            self.hotkeys.update_bindings(st.config.hotkeys.clone());
-                                            st.save_config();
-                                        }
-                                        if ui
-                                            .small_button("Steam Paddles")
-                                            .on_hover_text(
-                                                "Steam Controller / Deck Paddles (Steam Input): bind Hold-to-Slow-Mo = F13 and Hold-to-Turbo = F14",
-                                            )
-                                            .clicked()
-                                        {
-                                            st.rebinding = None;
-                                            self.hotkeys
-                                                .capture_mode
-                                                .store(false, Ordering::Release);
-                                            st.config.hotkeys.apply_steam_paddle_preset();
-                                            self.hotkeys.update_bindings(st.config.hotkeys.clone());
-                                            st.save_config();
-                                        }
-                                    },
-                                );
+                            ui.label(
+                                RichText::new(format!(
+                                    "Active on {dev_count} evdev device(s) (keyboard, mouse & gamepad hotplug)."
+                                ))
+                                .small()
+                                .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .small_button("Reset Defaults")
+                                    .on_hover_text("Restore F5 / F6 / F7 / Mouse5 / Mouse4")
+                                    .clicked()
+                                {
+                                    st.rebinding = None;
+                                    self.hotkeys
+                                        .capture_mode
+                                        .store(false, Ordering::Release);
+                                    st.config.hotkeys = HotkeyBindings::default();
+                                    self.hotkeys.update_bindings(st.config.hotkeys.clone());
+                                    st.save_config();
+                                }
+                                if ui
+                                    .small_button("Steam Paddles")
+                                    .on_hover_text(
+                                        "Steam Controller / Deck Paddles (Steam Input): bind Hold-to-Slow-Mo = F13 and Hold-to-Turbo = F14",
+                                    )
+                                    .clicked()
+                                {
+                                    st.rebinding = None;
+                                    self.hotkeys
+                                        .capture_mode
+                                        .store(false, Ordering::Release);
+                                    st.config.hotkeys.apply_steam_paddle_preset();
+                                    self.hotkeys.update_bindings(st.config.hotkeys.clone());
+                                    st.save_config();
+                                }
                             });
 
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 if ui
                                     .checkbox(
                                         &mut st.config.hotkeys.enable_numpad,
@@ -1126,25 +1305,19 @@ impl eframe::App for RustSpeedApp {
                                     self.hotkeys.update_bindings(st.config.hotkeys.clone());
                                     st.save_config();
                                 }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .add(
-                                                DragValue::new(&mut st.config.hotkeys.speed_step)
-                                                    .range(0.05..=5.0)
-                                                    .speed(0.05)
-                                                    .suffix("x"),
-                                            )
-                                            .changed()
-                                        {
-                                            self.hotkeys
-                                                .update_bindings(st.config.hotkeys.clone());
-                                            st.save_config();
-                                        }
-                                        ui.label("Step:");
-                                    },
-                                );
+                                ui.label("Step:");
+                                if ui
+                                    .add(
+                                        DragValue::new(&mut st.config.hotkeys.speed_step)
+                                            .range(0.05..=5.0)
+                                            .speed(0.05)
+                                            .suffix("x"),
+                                    )
+                                    .changed()
+                                {
+                                    self.hotkeys.update_bindings(st.config.hotkeys.clone());
+                                    st.save_config();
+                                }
                             });
 
                             let rows = [
@@ -1165,47 +1338,41 @@ impl eframe::App for RustSpeedApp {
                                 ),
                             ];
                             for (label, target, code) in rows {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_wrapped(|ui| {
                                     ui.label(label);
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if code != 0
-                                                && ui
-                                                    .small_button("x")
-                                                    .on_hover_text("Unbind hotkey")
-                                                    .clicked()
-                                            {
-                                                st.rebinding = None;
-                                                self.hotkeys
-                                                    .capture_mode
-                                                    .store(false, Ordering::Release);
-                                                st.assign_binding(target, 0);
-                                                self.hotkeys
-                                                    .update_bindings(st.config.hotkeys.clone());
-                                            }
-
-                                            let is_waiting = st.rebinding == Some(target);
-                                            let btn_text = if is_waiting {
-                                                "Press key (Esc cancels)...".to_string()
-                                            } else {
-                                                format!("[{}]", key_name(code))
-                                            };
-                                            if ui.button(btn_text).clicked() {
-                                                if is_waiting {
-                                                    st.rebinding = None;
-                                                    self.hotkeys
-                                                        .capture_mode
-                                                        .store(false, Ordering::Release);
-                                                } else {
-                                                    st.rebinding = Some(target);
-                                                    self.hotkeys
-                                                        .capture_mode
-                                                        .store(true, Ordering::Release);
-                                                }
-                                            }
-                                        },
-                                    );
+                                    let is_waiting = st.rebinding == Some(target);
+                                    let btn_text = if is_waiting {
+                                        "Press key (Esc cancels)...".to_string()
+                                    } else {
+                                        format!("[{}]", key_name(code))
+                                    };
+                                    if ui.button(btn_text).clicked() {
+                                        if is_waiting {
+                                            st.rebinding = None;
+                                            self.hotkeys
+                                                .capture_mode
+                                                .store(false, Ordering::Release);
+                                        } else {
+                                            st.rebinding = Some(target);
+                                            self.hotkeys
+                                                .capture_mode
+                                                .store(true, Ordering::Release);
+                                        }
+                                    }
+                                    if code != 0
+                                        && ui
+                                            .small_button("x")
+                                            .on_hover_text("Unbind hotkey")
+                                            .clicked()
+                                    {
+                                        st.rebinding = None;
+                                        self.hotkeys
+                                            .capture_mode
+                                            .store(false, Ordering::Release);
+                                        st.assign_binding(target, 0);
+                                        self.hotkeys
+                                            .update_bindings(st.config.hotkeys.clone());
+                                    }
                                 });
                             }
 
@@ -1213,7 +1380,7 @@ impl eframe::App for RustSpeedApp {
 
                             // Hold-to-Turbo row
                             let turbo_code = st.config.hotkeys.hold_turbo_code;
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label("Hold for Turbo:");
                                 if ui
                                     .add(
@@ -1227,51 +1394,44 @@ impl eframe::App for RustSpeedApp {
                                     self.hotkeys.update_bindings(st.config.hotkeys.clone());
                                     st.save_config();
                                 }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if turbo_code != 0
-                                            && ui
-                                                .small_button("x")
-                                                .on_hover_text("Unbind Hold-for-Turbo")
-                                                .clicked()
-                                        {
-                                            st.rebinding = None;
-                                            self.hotkeys
-                                                .capture_mode
-                                                .store(false, Ordering::Release);
-                                            st.assign_binding(RebindTarget::HoldTurbo, 0);
-                                            self.hotkeys
-                                                .update_bindings(st.config.hotkeys.clone());
-                                        }
-
-                                        let is_waiting =
-                                            st.rebinding == Some(RebindTarget::HoldTurbo);
-                                        let txt = if is_waiting {
-                                            "Press key (Esc cancels)...".to_string()
-                                        } else {
-                                            format!("[{}]", key_name(turbo_code))
-                                        };
-                                        if ui.button(txt).clicked() {
-                                            if is_waiting {
-                                                st.rebinding = None;
-                                                self.hotkeys
-                                                    .capture_mode
-                                                    .store(false, Ordering::Release);
-                                            } else {
-                                                st.rebinding = Some(RebindTarget::HoldTurbo);
-                                                self.hotkeys
-                                                    .capture_mode
-                                                    .store(true, Ordering::Release);
-                                            }
-                                        }
-                                    },
-                                );
+                                let is_waiting = st.rebinding == Some(RebindTarget::HoldTurbo);
+                                let txt = if is_waiting {
+                                    "Press key (Esc cancels)...".to_string()
+                                } else {
+                                    format!("[{}]", key_name(turbo_code))
+                                };
+                                if ui.button(txt).clicked() {
+                                    if is_waiting {
+                                        st.rebinding = None;
+                                        self.hotkeys
+                                            .capture_mode
+                                            .store(false, Ordering::Release);
+                                    } else {
+                                        st.rebinding = Some(RebindTarget::HoldTurbo);
+                                        self.hotkeys
+                                            .capture_mode
+                                            .store(true, Ordering::Release);
+                                    }
+                                }
+                                if turbo_code != 0
+                                    && ui
+                                        .small_button("x")
+                                        .on_hover_text("Unbind Hold-for-Turbo")
+                                        .clicked()
+                                {
+                                    st.rebinding = None;
+                                    self.hotkeys
+                                        .capture_mode
+                                        .store(false, Ordering::Release);
+                                    st.assign_binding(RebindTarget::HoldTurbo, 0);
+                                    self.hotkeys
+                                        .update_bindings(st.config.hotkeys.clone());
+                                }
                             });
 
                             // Hold-to-SlowMo row
                             let slowmo_code = st.config.hotkeys.hold_slowmo_code;
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label("Hold for Slow-Mo:");
                                 if ui
                                     .add(
@@ -1285,46 +1445,39 @@ impl eframe::App for RustSpeedApp {
                                     self.hotkeys.update_bindings(st.config.hotkeys.clone());
                                     st.save_config();
                                 }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if slowmo_code != 0
-                                            && ui
-                                                .small_button("x")
-                                                .on_hover_text("Unbind Hold-for-Slow-Mo")
-                                                .clicked()
-                                        {
-                                            st.rebinding = None;
-                                            self.hotkeys
-                                                .capture_mode
-                                                .store(false, Ordering::Release);
-                                            st.assign_binding(RebindTarget::HoldSlowMo, 0);
-                                            self.hotkeys
-                                                .update_bindings(st.config.hotkeys.clone());
-                                        }
-
-                                        let is_waiting =
-                                            st.rebinding == Some(RebindTarget::HoldSlowMo);
-                                        let txt = if is_waiting {
-                                            "Press key (Esc cancels)...".to_string()
-                                        } else {
-                                            format!("[{}]", key_name(slowmo_code))
-                                        };
-                                        if ui.button(txt).clicked() {
-                                            if is_waiting {
-                                                st.rebinding = None;
-                                                self.hotkeys
-                                                    .capture_mode
-                                                    .store(false, Ordering::Release);
-                                            } else {
-                                                st.rebinding = Some(RebindTarget::HoldSlowMo);
-                                                self.hotkeys
-                                                    .capture_mode
-                                                    .store(true, Ordering::Release);
-                                            }
-                                        }
-                                    },
-                                );
+                                let is_waiting = st.rebinding == Some(RebindTarget::HoldSlowMo);
+                                let txt = if is_waiting {
+                                    "Press key (Esc cancels)...".to_string()
+                                } else {
+                                    format!("[{}]", key_name(slowmo_code))
+                                };
+                                if ui.button(txt).clicked() {
+                                    if is_waiting {
+                                        st.rebinding = None;
+                                        self.hotkeys
+                                            .capture_mode
+                                            .store(false, Ordering::Release);
+                                    } else {
+                                        st.rebinding = Some(RebindTarget::HoldSlowMo);
+                                        self.hotkeys
+                                            .capture_mode
+                                            .store(true, Ordering::Release);
+                                    }
+                                }
+                                if slowmo_code != 0
+                                    && ui
+                                        .small_button("x")
+                                        .on_hover_text("Unbind Hold-for-Slow-Mo")
+                                        .clicked()
+                                {
+                                    st.rebinding = None;
+                                    self.hotkeys
+                                        .capture_mode
+                                        .store(false, Ordering::Release);
+                                    st.assign_binding(RebindTarget::HoldSlowMo, 0);
+                                    self.hotkeys
+                                        .update_bindings(st.config.hotkeys.clone());
+                                }
                             });
 
                             ui.add_space(2.0);
@@ -1340,36 +1493,61 @@ impl eframe::App for RustSpeedApp {
 
                 ui.add_space(8.0);
 
-                // Steam Launch Options Builder
-                let full_cmd = self.build_launch_command(&st.target_filter);
+                // Launch Options Builder
                 let sentinel_path = armed_sentinel_path();
                 let armed = is_armed();
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Steam Launch Options").strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.checkbox(&mut self.wrap_mangohud, "+ MangoHud");
-                            ui.checkbox(&mut self.wrap_gamescope, "+ Gamescope");
-                            ui.checkbox(&mut self.wrap_armed_only, "+ Armed-Only")
-                                .on_hover_text(
-                                    "Require clicking Arm Next Launch before injecting into the next game",
-                                );
-                        });
+                    ui.label(RichText::new("Game Launch Options").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut self.launch.armed_only, "+ Armed-Only")
+                            .on_hover_text(
+                                "Require clicking Arm Next Launch before injecting into the next game",
+                            );
+                        ui.checkbox(&mut self.launch.gamescope, "+ Gamescope");
+                        ui.checkbox(&mut self.launch.mangohud, "+ MangoHud");
                     });
+                    ui.checkbox(&mut self.launch.faugus, "Faugus game entry (omit %command%)");
+                    ui.label("Exact executable name (optional):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.launch.exact_exe)
+                            .hint_text("e.g. Game-Win64-Shipping.exe")
+                            .desired_width(ui.available_width()),
+                    )
+                    .on_hover_text("Matches only this executable and overrides the substring filter.");
+                    ui.label("Game directory to check (optional):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.launch.game_dir)
+                            .hint_text("/path/to/game")
+                            .desired_width(ui.available_width()),
+                    )
+                    .on_hover_text("The launcher refuses to inject if this directory contains an anti-cheat marker or cannot be checked.");
+                    if self.launch.faugus {
+                        ui.label(
+                            RichText::new("Use a separate game entry, not the store client's Play button. Direct launch may require authentication.")
+                                .small()
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                    }
+                    let command = self.launch.command(&st.target_filter);
+                    if let Err(error) = &command {
+                        ui.label(RichText::new(*error).small().color(Color32::from_rgb(251, 191, 36)));
+                    }
                     ui.horizontal(|ui| {
-                        let mut display_cmd = full_cmd.clone();
+                        let mut display_cmd = command.as_deref().unwrap_or("").to_string();
                         ui.add(
                             egui::TextEdit::singleline(&mut display_cmd)
                                 .interactive(false)
-                                .desired_width(ui.available_width() - 78.0),
+                                .desired_width((ui.available_width() - 78.0).max(0.0)),
                         );
                         let copied = self
                             .copied_until
                             .map(|t| Instant::now() < t)
                             .unwrap_or(false);
-                        if ui.button(if copied { "Copied!" } else { "Copy" }).clicked() {
-                            ctx.copy_text(full_cmd);
+                        if ui.add_enabled(command.is_ok(), egui::Button::new(if copied { "Copied!" } else { "Copy" })).clicked() {
+                            if let Ok(full_cmd) = &command {
+                                ctx.copy_text(full_cmd.clone());
+                            }
                             self.copied_until = Some(Instant::now() + Duration::from_secs(2));
                         }
                     });

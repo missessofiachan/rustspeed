@@ -278,6 +278,7 @@ pub fn should_hook_process(
 }
 
 /// Decide whether the current process should be hooked using explicit environment hints.
+#[cfg(test)]
 pub fn should_hook_process_with_env(
     args: &[String],
     target_filter: &str,
@@ -285,16 +286,54 @@ pub fn should_hook_process_with_env(
     force_hook: Option<&str>,
     env: &ProcessEnv,
 ) -> Option<String> {
+    decide_process(args, target_filter, exact_exe, force_hook, env).ok()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BypassReason {
+    MissingCommand,
+    ProtectedProcess,
+    InvalidExactTarget,
+    ExactTargetMismatch,
+    WineExecutableMissing,
+    NativeNeedsTarget,
+    FilterMismatch,
+}
+
+impl BypassReason {
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::MissingCommand => "process command line is unavailable",
+            Self::ProtectedProcess => "protected launcher, helper, or system process",
+            Self::InvalidExactTarget => "invalid exact executable target",
+            Self::ExactTargetMismatch => "executable does not match the exact target",
+            Self::WineExecutableMissing => "Wine loader has no executable argument",
+            Self::NativeNeedsTarget => "native process needs a target filter or explicit force",
+            Self::FilterMismatch => "process does not match the target filter",
+        }
+    }
+}
+
+pub fn decide_process(
+    args: &[String],
+    target_filter: &str,
+    exact_exe: Option<&str>,
+    force_hook: Option<&str>,
+    env: &ProcessEnv,
+) -> Result<String, BypassReason> {
     if args.is_empty() {
-        return None;
+        return Err(BypassReason::MissingCommand);
     }
 
     let first_base = basename_lower(&args[0]);
 
     if let Some(target) = exact_exe {
         let target = target.trim().to_ascii_lowercase();
-        if target.is_empty() || target.contains(['/', '\\']) || is_blacklisted(&first_base) {
-            return None;
+        if target.is_empty() || target.contains(['/', '\\']) {
+            return Err(BypassReason::InvalidExactTarget);
+        }
+        if is_blacklisted(&first_base) {
+            return Err(BypassReason::ProtectedProcess);
         }
         let executable = if WINE_LOADERS.contains(&first_base.as_str()) {
             args.iter()
@@ -304,25 +343,30 @@ pub fn should_hook_process_with_env(
         } else {
             Some(first_base)
         };
-        return executable.filter(|base| !is_blacklisted(base) && *base == target);
+        return match executable {
+            Some(base) if is_blacklisted(&base) => Err(BypassReason::ProtectedProcess),
+            Some(base) if base == target => Ok(base),
+            Some(_) => Err(BypassReason::ExactTargetMismatch),
+            None => Err(BypassReason::WineExecutableMissing),
+        };
     }
 
     // Explicit test/native override
     if let Some(force) = force_hook {
         if force == "all" {
-            return Some(first_base);
+            return Ok(first_base);
         }
         if force == "1" || force.eq_ignore_ascii_case("true") {
             if !is_blacklisted(&first_base) {
-                return Some(first_base);
+                return Ok(first_base);
             }
-            return None;
+            return Err(BypassReason::ProtectedProcess);
         }
     }
 
     // Never hook known shell / container / wineserver / runtime helper binaries
     if is_blacklisted(&first_base) {
-        return None;
+        return Err(BypassReason::ProtectedProcess);
     }
 
     // Look for a Windows `.exe` argument (Proton launches `wine64-preloader /path/to/Game.exe`
@@ -335,10 +379,10 @@ pub fn should_hook_process_with_env(
     // Always protect critical Wine daemons even if matched by auto-detect or a broad filter.
     if let Some(ref exe) = exe_name {
         if is_blacklisted(exe) {
-            return None;
+            return Err(BypassReason::ProtectedProcess);
         }
     } else if WINE_LOADERS.contains(&first_base.as_str()) {
-        return None;
+        return Err(BypassReason::WineExecutableMissing);
     }
 
     let filter_trimmed = target_filter.trim().to_ascii_lowercase();
@@ -347,12 +391,12 @@ pub fn should_hook_process_with_env(
     // or Wine child process (catching games that overwrite `argv[0]`, e.g. `game=prophecy`).
     if filter_trimmed.is_empty() {
         if let Some(exe) = exe_name {
-            return Some(exe);
+            return Ok(exe);
         }
         if env.is_wine_child {
-            return Some(first_base);
+            return Ok(first_base);
         }
-        return None;
+        return Err(BypassReason::NativeNeedsTarget);
     }
 
     let joined = args.join(" ").to_ascii_lowercase();
@@ -367,15 +411,50 @@ pub fn should_hook_process_with_env(
             .is_some_and(|p| p.to_ascii_lowercase().contains(&filter_trimmed));
 
     if matched {
-        return Some(exe_name.unwrap_or(first_base));
+        return Ok(exe_name.unwrap_or(first_base));
     }
 
-    None
+    Err(BypassReason::FilterMismatch)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bypass_reasons_identify_protection_and_target_failures() {
+        let env = ProcessEnv::default();
+        let decide = |args: &[&str], filter: &str, exact: Option<&str>| {
+            decide_process(
+                &args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>(),
+                filter,
+                exact,
+                None,
+                &env,
+            )
+        };
+        assert_eq!(decide(&[], "", None), Err(BypassReason::MissingCommand));
+        assert_eq!(
+            decide(&["Battle.net.exe"], "", None),
+            Err(BypassReason::ProtectedProcess)
+        );
+        assert_eq!(
+            decide(&["other.exe"], "", Some("game.exe")),
+            Err(BypassReason::ExactTargetMismatch)
+        );
+        assert_eq!(
+            decide(&["wine64-preloader"], "", Some("game.exe")),
+            Err(BypassReason::WineExecutableMissing)
+        );
+        assert_eq!(
+            decide(&["native-game"], "", None),
+            Err(BypassReason::NativeNeedsTarget)
+        );
+        assert_eq!(
+            decide(&["game.exe"], "other", None),
+            Err(BypassReason::FilterMismatch)
+        );
+    }
 
     #[test]
     fn skips_wineserver_and_helpers() {

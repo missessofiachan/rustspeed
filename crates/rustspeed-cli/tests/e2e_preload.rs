@@ -49,6 +49,7 @@ fn e2e_launch_exact_target_and_game_directory_guard() {
             .env("RUSTSPEED_E2E_EXACT_CHILD", "1")
             .env("RUSTSPEED_LOG", "1")
             .env("RUSTSPEED_FORCE_HOOK", "all")
+            .env("RUSTSPEED_SHM_PATH", temp.join("test.shm"))
             .env_remove("LD_PRELOAD")
             .current_dir(&root)
             .output()
@@ -60,7 +61,9 @@ fn e2e_launch_exact_target_and_game_directory_guard() {
     assert!(String::from_utf8_lossy(&matched.stderr).contains("HOOKED target process"));
     let unmatched = run("not-the-game.exe");
     assert!(unmatched.status.success(), "{:?}", unmatched);
-    assert!(String::from_utf8_lossy(&unmatched.stderr).contains("bypassed non-target process"));
+    let unmatched_stderr = String::from_utf8_lossy(&unmatched.stderr);
+    assert!(unmatched_stderr.contains("bypassed non-target process"));
+    assert!(unmatched_stderr.contains("executable does not match the exact target"));
 
     std::fs::write(root.join("EasyAntiCheat.dll"), b"").unwrap();
     let guarded = run(basename);

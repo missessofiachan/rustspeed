@@ -117,6 +117,9 @@ entry under that game's **Launch Arguments**, replacing the paths and executable
 Faugus appends its UMU command and game executable; do not add `%command%`. Start the
 store client separately, then launch this game entry. The game may require store
 authentication or reject direct launches; this has not been verified for The Outer Worlds 2.
+The GUI's **Game Launch Options** builder can generate this line: select the Faugus
+option, enter the exact executable basename and game directory, then copy it into
+the separate game entry. For Steam, leave the Faugus option off so `%command%` is included.
 Find the actual executable name in the game installation or process list. If the game
 changes its command line before the preload initializes, exact matching can fail closed.
 With Flatpak Faugus, the wrapper, libraries, game directory, and shared memory must be
@@ -132,7 +135,9 @@ and force-hook environment variable, and cannot be combined with `--target`, `--
 `--wine-dll`. `--game-dir` cannot be combined with `--force`; it checks that directory
 recursively to depth 3 and refuses to launch if a marker is found or the directory cannot be
 read. Marker scanning is only a heuristic, not proof that a game is safe or offline. Do not
-bypass anti-cheat checks.
+bypass anti-cheat checks. If the automatic working-directory or parent scan cannot be
+completed, the launcher warns and starts without adding rustspeed injection; any
+pre-existing `LD_PRELOAD` entries are left unchanged.
 
 ---
 
@@ -160,6 +165,8 @@ All bindings are customizable in the GUI (keyboard keys, mouse side buttons, and
 ./target/release/rustspeed-cli doctor          # Self-check preload libs, SHM & /dev/input permissions
 ./target/release/rustspeed-cli doctor --flatpak-app io.github.Faugus.faugus-launcher
                                                 # Check launcher, libraries & shared memory inside Faugus
+./target/release/rustspeed-cli doctor --process-pid HOST_PID
+                                                # Check an already-running game's filesystem view
 ./target/release/rustspeed-cli status          # Shows active speed, armed state, hooked games & clock sources
 ./target/release/rustspeed-cli status --json   # JSON telemetry for Waybar / Polybar / scripts
 ./target/release/rustspeed-cli watch           # Live calls/sec, ramped speed, drift & bypassed threads
@@ -183,6 +190,24 @@ All bindings are customizable in the GUI (keyboard keys, mouse side buttons, and
 ./target/release/rustspeed-cli profile show eldenring.exe
 ./target/release/rustspeed-cli profile delete eldenring.exe
 ```
+
+For the process-root check, supply the **host PID of a process inside the game/UMU
+container**, not the Flatpak launcher PID. It compares the visible files to the host
+and checks shared-memory read/write access as the current user without changing the
+files or launching a game. It does not prove injection succeeded, impersonate the
+game's credentials, or confirm that the selected PID is in UMU. Access may be denied
+by `/proc` permissions; this check requires Linux `openat2` (kernel 5.6 or newer).
+The Flatpak and process checks can be combined in one `doctor` command.
+
+To investigate a bypass, set `RUSTSPEED_LOG=1` in the game's launch environment and
+inspect its stderr or launcher log. Messages now distinguish protected processes,
+target mismatches, missing Wine executable arguments, missing native targets, and
+shared-memory failures. Logs can contain process names and paths.
+
+If the configuration cannot be read or parsed, the GUI warns and uses temporary
+defaults with saving disabled so the original file is not overwritten. Restore or
+repair the displayed configuration file and restart the GUI; CLI profile commands
+and the daemon report the error rather than saving defaults over it.
 
 ---
 

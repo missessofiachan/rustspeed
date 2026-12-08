@@ -130,10 +130,13 @@ pub(crate) fn init_preload() {
         })
     });
 
-    let Ok(handle) = ShmHandle::open_or_create(None) else {
-        debug_log("failed to open shared memory; bypassing");
-        HOOK_STATE.store(STATE_BYPASS, Ordering::Release);
-        return;
+    let handle = match ShmHandle::open_or_create(None) {
+        Ok(handle) => handle,
+        Err(error) => {
+            debug_log(&format!("failed to open shared memory; bypassing: {error}"));
+            HOOK_STATE.store(STATE_BYPASS, Ordering::Release);
+            return;
+        }
     };
 
     let target_filter = if !env_target.is_empty() {
@@ -144,14 +147,14 @@ pub(crate) fn init_preload() {
 
     let env = filter::ProcessEnv::from_current_env();
 
-    match filter::should_hook_process_with_env(
+    match filter::decide_process(
         &args,
         &target_filter,
         exact_exe.as_deref(),
         force_hook.as_deref(),
         &env,
     ) {
-        Some(display_name) => {
+        Ok(display_name) => {
             let pid = std::process::id();
             let Some(slot_idx) = handle.register_process(pid, &display_name) else {
                 debug_log("all SHM process slots are exhausted; bypassing");
@@ -177,9 +180,12 @@ pub(crate) fn init_preload() {
                 "HOOKED target process: {display_name} (slot {slot_idx})"
             ));
         }
-        None => {
+        Err(reason) => {
             let first = args.first().map(|s| s.as_str()).unwrap_or("<unknown>");
-            debug_log(&format!("bypassed non-target process: {first}"));
+            debug_log(&format!(
+                "bypassed non-target process: {first} ({})",
+                reason.message()
+            ));
             drop(handle);
             HOOK_STATE.store(STATE_BYPASS, Ordering::Release);
         }

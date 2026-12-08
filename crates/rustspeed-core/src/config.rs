@@ -143,17 +143,34 @@ impl AppConfig {
         PathBuf::from(home).join(".config/rustspeed/config.json")
     }
 
-    pub fn load_from(path: &Path) -> Self {
-        if let Ok(text) = fs::read_to_string(path) {
-            if let Ok(mut cfg) = serde_json::from_str::<Self>(&text) {
-                cfg.hotkeys.deduplicate();
-                return cfg;
+    pub fn load_from(path: &Path) -> io::Result<Self> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && fs::symlink_metadata(path)
+                        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+            {
+                return Ok(Self::default());
             }
-        }
-        Self::default()
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("cannot read {}: {error}", path.display()),
+                ));
+            }
+        };
+        let mut cfg = serde_json::from_str::<Self>(&text).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid configuration in {}: {error}", path.display()),
+            )
+        })?;
+        cfg.hotkeys.deduplicate();
+        Ok(cfg)
     }
 
-    pub fn load() -> Self {
+    pub fn load() -> io::Result<Self> {
         Self::load_from(&Self::config_path())
     }
 
@@ -301,11 +318,33 @@ mod tests {
         cfg.defaults.default_speed = 4.25;
         cfg.save_to(&path).unwrap();
 
-        let loaded = AppConfig::load_from(&path);
+        let loaded = AppConfig::load_from(&path).unwrap();
         assert!(loaded.always_on_top);
         assert!((loaded.defaults.default_speed - 4.25).abs() < 1e-9);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_configuration_is_reported_without_overwriting_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustspeed_bad_config_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, "{ invalid").unwrap();
+        let error = AppConfig::load_from(&path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ invalid");
+        assert!(AppConfig::load_from(&dir.join("missing.json")).is_ok());
+        std::os::unix::fs::symlink(dir.join("missing.json"), dir.join("dangling.json")).unwrap();
+        assert!(AppConfig::load_from(&dir.join("dangling.json")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
