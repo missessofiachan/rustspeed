@@ -219,7 +219,7 @@ and the daemon report the error rather than saving defaults over it.
 | `rustspeed-preload` | 64-bit & 32-bit Linux `LD_PRELOAD` shared libraries with Proton/Wine auto-detection and Steam AppID / install-path target filtering, hooking clocks, sleeps, `timerfd`, `poll`/`epoll`/`select`, Proton `NTSYNC` & `fsync` (`futex_waitv`), `dlvsym`, `syscall()`, `KUSER_SHARED_DATA` (with `QpcBypassEnabled` clearing), `pthread_setname_np`/`dladdr` audio bypass, and opt-in `RDTSC` trapping. |
 | `rustspeed-wine-dll` | Optional cross-compiled 64-bit & 32-bit Windows PE IAT hook DLLs (`QueryPerformanceCounter`, `GetTickCount*`, `timeGetTime`, `Sleep`, `LoadLibrary*`) with fail-closed `RUSTSPEED_TARGET` matching in `DllMain`, audio-DLL exclusions, and `preload_active` double-scaling guard. |
 | `rustspeed-cli` | `rustspeed-launch` Steam/native wrapper (`--armed-only`, recursive anti-cheat guard, auto `PRESSURE_VESSEL_FILESYSTEMS_RO`/`_RW`, `--target`) and `rustspeed-cli` terminal controller (`doctor`, `arm`/`disarm`, `status`, JSON telemetry, profile manager, headless daemon). |
-| `rustspeed-gui` | Lightweight `egui` dark-slate control panel with live speed sparkline, multi-process telemetry, `ARMED`/`DISARMED` badge + **Arm Next Launch** toggle, Steam launch-options builder (`--armed-only`, Gamescope, MangoHud), and hotkey rebinder. |
+| `rustspeed-gui` | Lightweight `egui` Dracula-inspired control panel with trans-pride accents, live speed sparkline, multi-process telemetry, `ARMED`/`DISARMED` badge + **Arm Next Launch** toggle, launch-options builder, and hotkey rebinder. |
 
 ---
 

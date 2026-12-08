@@ -2,11 +2,11 @@
 
 Authoritative visual and interaction design reference for `rustspeed-gui` (`egui` / `eframe`).
 
-## Visual Palette (Dark Trans Pride)
+## Visual Palette (Dracula-Inspired Trans Pride)
 
-- **Panel Background**: `rgb(17, 20, 30)`
-- **Card / Group Fill**: `rgb(26, 29, 42)` with `1px` border `rgb(67, 74, 98)`
-- **Interactive Controls**: Inactive `rgb(36, 40, 58)`, Hovered `rgb(61, 58, 80)`, Selection `rgb(50, 105, 160)` with pink `rgb(245, 169, 184)` stroke
+- **Panel Background**: Dracula `rgb(40, 42, 54)`
+- **Card / Group Fill**: `rgb(52, 55, 70)` with `1px` border `rgb(98, 114, 164)`; text fields and sparkline use `rgb(33, 34, 44)`
+- **Interactive Controls**: Inactive `rgb(68, 71, 90)`, Hovered `rgb(82, 87, 108)`, Selection `rgb(50, 105, 160)` with pink `rgb(245, 169, 184)` stroke
 - **Pride Accents**: Blue `rgb(91, 206, 250)`, pink `rgb(245, 169, 184)`, and white, including the five-stripe header
 - **Semantic Status Accents**:
   - **Active / Hooked**: Emerald `rgb(34, 197, 94)` (button fill `rgb(20, 83, 45)`)

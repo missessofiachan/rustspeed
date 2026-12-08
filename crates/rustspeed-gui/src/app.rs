@@ -344,14 +344,17 @@ impl RustSpeedApp {
         style.spacing.button_padding = Vec2::new(9.0, 5.0);
 
         let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(17, 20, 30);
-        visuals.faint_bg_color = Color32::from_rgb(26, 29, 42);
-        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(26, 29, 42);
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(67, 74, 98));
+        visuals.panel_fill = Color32::from_rgb(40, 42, 54);
+        visuals.window_fill = Color32::from_rgb(52, 55, 70);
+        visuals.faint_bg_color = Color32::from_rgb(52, 55, 70);
+        visuals.extreme_bg_color = Color32::from_rgb(33, 34, 44);
+        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(52, 55, 70);
+        visuals.widgets.noninteractive.bg_stroke =
+            Stroke::new(1.0, Color32::from_rgb(98, 114, 164));
         visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(226, 232, 240);
         visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(203, 213, 225);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(36, 40, 58);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(61, 58, 80);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(68, 71, 90);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(82, 87, 108);
         visuals.selection.bg_fill = Color32::from_rgb(50, 105, 160);
         visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(245, 169, 184));
         visuals.hyperlink_color = Color32::from_rgb(91, 206, 250);
@@ -502,11 +505,11 @@ impl RustSpeedApp {
         }
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 3.0, Color32::from_rgb(13, 16, 22));
+        painter.rect_filled(rect, 3.0, Color32::from_rgb(33, 34, 44));
         painter.rect_stroke(
             rect,
             3.0,
-            Stroke::new(1.0, Color32::from_rgb(35, 43, 56)),
+            Stroke::new(1.0, Color32::from_rgb(80, 85, 106)),
             egui::StrokeKind::Inside,
         );
 
