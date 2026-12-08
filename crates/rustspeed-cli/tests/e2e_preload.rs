@@ -31,8 +31,11 @@ fn e2e_launch_exact_target_and_game_directory_guard() {
 
     let (test_exe, preload_so) = locate_preload_so();
     let basename = test_exe.file_name().unwrap().to_str().unwrap();
-    let root = env::temp_dir().join(format!("rustspeed_exact_e2e_{}", std::process::id()));
+    let temp = env::temp_dir().join(format!("rustspeed_exact_e2e_{}", std::process::id()));
+    let common = temp.join("steamapps").join("common");
+    let root = common.join("Boltgun2");
     std::fs::create_dir_all(&root).expect("create test directory");
+    std::fs::create_dir_all(common.join("Proton EasyAntiCheat Runtime")).unwrap();
     let run = |target: &str| {
         Command::new(env!("CARGO_BIN_EXE_rustspeed-launch"))
             .args(["--target-exe", target, "--game-dir"])
@@ -66,8 +69,7 @@ fn e2e_launch_exact_target_and_game_directory_guard() {
     assert!(stderr.contains("Anti-cheat marker"), "{stderr}");
     assert!(!stderr.contains("HOOKED target process"), "{stderr}");
 
-    std::fs::remove_file(root.join("EasyAntiCheat.dll")).unwrap();
-    std::fs::remove_dir(&root).unwrap();
+    std::fs::remove_dir_all(&temp).unwrap();
 }
 
 #[test]
